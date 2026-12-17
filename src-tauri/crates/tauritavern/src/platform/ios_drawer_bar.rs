@@ -1,18 +1,23 @@
 //! The page's top-level drawers as native Liquid Glass buttons (iOS 26.0+) and system bar regions (iOS 27.1+).
 use std::collections::HashSet;
+use std::f64::consts::PI;
 use std::ptr::NonNull;
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly, available, class, msg_send};
+use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, available, class, msg_send};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGLineCap, CGLineJoin};
 use objc2_foundation::{NSArray, NSInteger, NSString, NSUserDefaults};
 use objc2_ui_kit::{
-    NSLayoutConstraint, NSObjectUIAccessibility, UIAction, UIButton, UIButtonConfiguration,
-    UIButtonConfigurationCornerStyle, UIColor, UICornerConfiguration, UIGlassContainerEffect,
-    UIGlassEffect, UIGlassEffectStyle, UIImage, UIImageSymbolConfiguration, UIImageSymbolWeight,
-    UIImageView, UILargeContentViewerInteraction, UILayoutConstraintAxis,
+    NSLayoutConstraint, NSObjectUIAccessibility, UIAction, UIBackgroundConfiguration, UIBezierPath,
+    UIButton, UIButtonConfiguration, UIButtonConfigurationCornerStyle, UIColor,
+    UIContextMenuConfigurationElementOrder, UICornerConfiguration, UIGlassContainerEffect,
+    UIGlassEffect, UIGlassEffectStyle, UIGraphicsImageRenderer, UIGraphicsImageRendererContext,
+    UIGraphicsImageRendererFormat, UIImage, UIImageRenderingMode, UIImageSymbolConfiguration,
+    UIImageSymbolWeight, UIImageView, UILargeContentViewerInteraction, UILayoutConstraintAxis,
     UILayoutPriorityDefaultHigh, UIMenu, UIMenuElement, UIMenuElementAttributes, UIMenuElementState,
     UIMenuOptions, UIRectEdge, UIStackView, UIStackViewAlignment, UIStackViewDistribution,
     UIStatusBarStyle, UITraitEnvironment, UIUserInterfaceStyle, UIView, UIViewLayoutRegion,
@@ -132,7 +137,7 @@ pub(super) fn resolve_items(items: Vec<DrawerBarItem>) -> Result<Vec<BarItem>, D
     items
         .into_iter()
         .map(|item| {
-            let image = system_image(symbol_name(&item.id))?;
+            let image = drawer_image(&item.id)?;
             let dot = match item.mark {
                 Some(DrawerBarMark::Working | DrawerBarMark::Unread | DrawerBarMark::Alert) => {
                     Some(system_image("circle.fill")?)
@@ -152,17 +157,151 @@ fn system_image(name: &str) -> Result<Retained<UIImage>, DomainError> {
 fn symbol_name(drawer_id: &str) -> &'static str {
     match drawer_id {
         "ai-config-button" => "slider.horizontal.3",
-        "sys-settings-button" => "powerplug",
         "advanced-formatting-button" => "textformat",
-        "WI-SP-button" => "book.closed",
         "user-settings-button" => "person.badge.gearshape",
         "backgrounds-button" => "photo",
-        "extensions-settings-button" => "puzzlepiece.extension",
         "persona-management-button" => "face.smiling",
         "rightNavHolder" => "person.text.rectangle",
         // Drawers added by extensions have no native symbol.
         _ => "square.grid.2x2",
     }
+}
+
+fn drawer_image(drawer_id: &str) -> Result<Retained<UIImage>, DomainError> {
+    match drawer_id {
+        "sys-settings-button" => Ok(render_vertical_plug_icon()),
+        "WI-SP-button" => Ok(render_world_book_icon()),
+        "extensions-settings-button" => Ok(render_cubes_icon()),
+        _ => system_image(symbol_name(drawer_id)),
+    }
+}
+
+fn render_template_icon(draw: impl Fn() + 'static) -> Retained<UIImage> {
+    let format = UIGraphicsImageRendererFormat::preferredFormat();
+    format.setOpaque(false);
+    let renderer = UIGraphicsImageRenderer::initWithSize_format(
+        UIGraphicsImageRenderer::alloc(),
+        CGSize::new(22.0, 22.0),
+        &format,
+    );
+    let block: RcBlock<dyn Fn(NonNull<UIGraphicsImageRendererContext>)> =
+        RcBlock::new(move |_ctx: NonNull<UIGraphicsImageRendererContext>| {
+            UIColor::blackColor().setStroke();
+            UIColor::blackColor().setFill();
+            draw();
+        });
+    let image = unsafe { renderer.imageWithActions(RcBlock::as_ptr(&block)) };
+    image.imageWithRenderingMode(UIImageRenderingMode::AlwaysTemplate)
+}
+
+fn render_vertical_plug_icon() -> Retained<UIImage> {
+    render_template_icon(|| {
+        let prongs = UIBezierPath::bezierPath();
+        prongs.setLineWidth(1.65);
+        prongs.setLineCapStyle(CGLineCap::Round);
+        prongs.moveToPoint(CGPoint::new(8.2, 2.5));
+        prongs.addLineToPoint(CGPoint::new(8.2, 6.8));
+        prongs.moveToPoint(CGPoint::new(13.8, 2.5));
+        prongs.addLineToPoint(CGPoint::new(13.8, 6.8));
+        prongs.moveToPoint(CGPoint::new(5.4, 6.8));
+        prongs.addLineToPoint(CGPoint::new(16.6, 6.8));
+        prongs.stroke();
+
+        let body = UIBezierPath::bezierPath();
+        body.setLineWidth(1.65);
+        body.setLineCapStyle(CGLineCap::Round);
+        body.setLineJoinStyle(CGLineJoin::Round);
+        body.moveToPoint(CGPoint::new(6.2, 6.8));
+        body.addLineToPoint(CGPoint::new(6.2, 10.6));
+        body.addArcWithCenter_radius_startAngle_endAngle_clockwise(
+            CGPoint::new(11.0, 10.6),
+            4.8,
+            PI,
+            0.0,
+            false,
+        );
+        body.addLineToPoint(CGPoint::new(15.8, 6.8));
+        body.closePath();
+        body.stroke();
+
+        let cord = UIBezierPath::bezierPath();
+        cord.setLineWidth(1.65);
+        cord.setLineCapStyle(CGLineCap::Round);
+        cord.moveToPoint(CGPoint::new(11.0, 15.4));
+        cord.addLineToPoint(CGPoint::new(11.0, 19.8));
+        cord.stroke();
+    })
+}
+
+fn render_world_book_icon() -> Retained<UIImage> {
+    render_template_icon(|| {
+        let cover = UIBezierPath::bezierPathWithRoundedRect_cornerRadius(
+            CGRect::new(CGPoint::new(4.0, 2.2), CGSize::new(14.0, 17.6)),
+            2.5,
+        );
+        cover.setLineWidth(1.65);
+        cover.stroke();
+
+        let pages = UIBezierPath::bezierPath();
+        pages.setLineWidth(1.45);
+        pages.setLineCapStyle(CGLineCap::Round);
+        pages.moveToPoint(CGPoint::new(4.2, 16.5));
+        pages.addLineToPoint(CGPoint::new(17.8, 16.5));
+        pages.stroke();
+
+        let globe = UIBezierPath::bezierPathWithOvalInRect(CGRect::new(
+            CGPoint::new(7.0, 5.4),
+            CGSize::new(8.0, 8.0),
+        ));
+        globe.setLineWidth(1.25);
+        globe.stroke();
+
+        let meridian = UIBezierPath::bezierPathWithOvalInRect(CGRect::new(
+            CGPoint::new(9.1, 5.4),
+            CGSize::new(3.8, 8.0),
+        ));
+        meridian.setLineWidth(1.1);
+        meridian.stroke();
+
+        let equator = UIBezierPath::bezierPath();
+        equator.setLineWidth(1.1);
+        equator.moveToPoint(CGPoint::new(7.0, 9.4));
+        equator.addLineToPoint(CGPoint::new(15.0, 9.4));
+        equator.stroke();
+    })
+}
+
+fn draw_iso_cube(cx: f64, cy: f64, r: f64) {
+    let dx = r * 0.866_025_4;
+    let dy = r * 0.5;
+    let path = UIBezierPath::bezierPath();
+    path.setLineWidth(1.3);
+    path.setLineCapStyle(CGLineCap::Round);
+    path.setLineJoinStyle(CGLineJoin::Round);
+
+    path.moveToPoint(CGPoint::new(cx, cy - r));
+    path.addLineToPoint(CGPoint::new(cx + dx, cy - dy));
+    path.addLineToPoint(CGPoint::new(cx + dx, cy + dy));
+    path.addLineToPoint(CGPoint::new(cx, cy + r));
+    path.addLineToPoint(CGPoint::new(cx - dx, cy + dy));
+    path.addLineToPoint(CGPoint::new(cx - dx, cy - dy));
+    path.closePath();
+
+    path.moveToPoint(CGPoint::new(cx, cy));
+    path.addLineToPoint(CGPoint::new(cx - dx, cy - dy));
+    path.moveToPoint(CGPoint::new(cx, cy));
+    path.addLineToPoint(CGPoint::new(cx + dx, cy - dy));
+    path.moveToPoint(CGPoint::new(cx, cy));
+    path.addLineToPoint(CGPoint::new(cx, cy + r));
+    path.stroke();
+}
+
+fn render_cubes_icon() -> Retained<UIImage> {
+    render_template_icon(|| {
+        draw_iso_cube(11.0, 6.3, 4.2);
+        draw_iso_cube(6.8, 13.8, 4.2);
+        draw_iso_cube(15.2, 13.8, 4.2);
+    })
 }
 
 fn display_title(item: &DrawerBarItem) -> &str {
@@ -489,6 +628,7 @@ impl NativeDrawerBar {
             None,
         );
         more_button.setShowsMenuAsPrimaryAction(true);
+        more_button.setPreferredMenuElementOrder(UIContextMenuConfigurationElementOrder::Fixed);
         more_button.setTranslatesAutoresizingMaskIntoConstraints(false);
         more_button.setAccessibilityLabel(Some(&NSString::from_str("更多功能与菜单")), mtm);
 
@@ -615,11 +755,10 @@ impl NativeDrawerBar {
             None
         };
 
-        let config = if any_open {
-            UIButtonConfiguration::tintedButtonConfiguration(mtm)
-        } else {
-            UIButtonConfiguration::plainButtonConfiguration(mtm)
-        };
+        let config = UIButtonConfiguration::plainButtonConfiguration(mtm);
+        if any_open {
+            apply_selected_glass_pill(&config, mtm);
+        }
         if let Ok(ellipsis) = system_image("ellipsis") {
             config.setImage(Some(&ellipsis));
         }
@@ -632,7 +771,9 @@ impl NativeDrawerBar {
         config.setCornerStyle(UIButtonConfigurationCornerStyle::Capsule);
         if has_alert {
             config.setBaseForegroundColor(Some(&UIColor::systemRedColor()));
-        } else if !any_open {
+        } else if any_open {
+            config.setBaseForegroundColor(Some(&UIColor::systemBlueColor()));
+        } else {
             config.setBaseForegroundColor(Some(&UIColor::labelColor()));
         }
         more_button.setConfiguration(Some(&config));
@@ -927,12 +1068,18 @@ fn add_dot(button: &UIButton, image: &UIImage, mtm: MainThreadMarker) -> Retaine
     dot
 }
 
+fn apply_selected_glass_pill(configuration: &UIButtonConfiguration, mtm: MainThreadMarker) {
+    let bg = UIBackgroundConfiguration::clearConfiguration(mtm);
+    bg.setBackgroundColor(Some(&UIColor::labelColor().colorWithAlphaComponent(0.16)));
+    bg.setCornerRadius(20.0);
+    configuration.setBackground(&bg);
+}
+
 fn configuration(bar_item: &BarItem, mtm: MainThreadMarker) -> Retained<UIButtonConfiguration> {
-    let configuration = if bar_item.item.open {
-        UIButtonConfiguration::tintedButtonConfiguration(mtm)
-    } else {
-        UIButtonConfiguration::plainButtonConfiguration(mtm)
-    };
+    let configuration = UIButtonConfiguration::plainButtonConfiguration(mtm);
+    if bar_item.item.open {
+        apply_selected_glass_pill(&configuration, mtm);
+    }
     configuration.setImage(Some(&bar_item.image));
     configuration.setPreferredSymbolConfigurationForImage(Some(
         &UIImageSymbolConfiguration::configurationWithPointSize_weight(
@@ -943,7 +1090,9 @@ fn configuration(bar_item: &BarItem, mtm: MainThreadMarker) -> Retained<UIButton
     configuration.setCornerStyle(UIButtonConfigurationCornerStyle::Capsule);
     if bar_item.item.mark == Some(DrawerBarMark::Alert) {
         configuration.setBaseForegroundColor(Some(&UIColor::systemRedColor()));
-    } else if !bar_item.item.open {
+    } else if bar_item.item.open {
+        configuration.setBaseForegroundColor(Some(&UIColor::systemBlueColor()));
+    } else {
         configuration.setBaseForegroundColor(Some(&UIColor::labelColor()));
     }
     configuration

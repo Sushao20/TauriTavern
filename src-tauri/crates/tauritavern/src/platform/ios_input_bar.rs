@@ -11,15 +11,16 @@ use objc2_core_foundation::{CGAffineTransform, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSObjectProtocol, NSString, NSUserDefaults};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIAction, UIButton, UIButtonConfiguration,
-    UIButtonConfigurationCornerStyle, UIColor, UICornerConfiguration, UIEdgeInsets, UIFont,
-    UIGlassEffect, UIGlassEffectStyle, UIImage, UIImageSymbolConfiguration, UIImageSymbolWeight,
-    UILabel, UILayoutConstraintAxis, UILayoutPriorityDefaultHigh, UIMenu, UIMenuElement,
-    UIMenuElementAttributes, UIMenuElementState, UIMenuOptions, UIScrollViewDelegate, UIStackView,
-    UIStackViewAlignment, UIStackViewDistribution, UIStatusBarStyle, UITextView,
-    UITextViewDelegate, UIUserInterfaceStyle, UIView, UIVisualEffectView,
+    UIButtonConfigurationCornerStyle, UIColor, UIContextMenuConfigurationElementOrder,
+    UICornerConfiguration, UIEdgeInsets, UIFont, UIGlassEffect, UIGlassEffectStyle, UIImage,
+    UIImageSymbolConfiguration, UIImageSymbolWeight, UILabel, UILayoutConstraintAxis,
+    UILayoutPriorityDefaultHigh, UIMenu, UIMenuElement, UIMenuElementAttributes,
+    UIMenuElementState, UIMenuOptions, UIScrollViewDelegate, UIStackView, UIStackViewAlignment,
+    UIStackViewDistribution, UIStatusBarStyle, UITextView, UITextViewDelegate,
+    UIUserInterfaceStyle, UIView, UIVisualEffectView,
 };
 use tauri::WebviewWindow;
-use tt_contracts::window_layout::NativeInputBarState;
+use tt_contracts::window_layout::{NativeInputBarState, NativeWandMenuItem};
 use tt_domain::errors::DomainError;
 
 const WAND_PIN_PREF_KEY: &str = "tt.ios.input_bar.pin_wand";
@@ -190,6 +191,7 @@ pub(super) struct NativeInputBar {
     generating: bool,
     visible: bool,
     wand_pinned: bool,
+    wand_items: Vec<NativeWandMenuItem>,
     action_visual: ActionButtonVisual,
     syncing_from_web: bool,
     window: WebviewWindow,
@@ -245,15 +247,10 @@ impl NativeInputBar {
         plus_config.setBaseForegroundColor(Some(&UIColor::labelColor()));
         plus_button.setConfiguration(Some(&plus_config));
         plus_button.setShowsMenuAsPrimaryAction(true);
+        plus_button.setPreferredMenuElementOrder(UIContextMenuConfigurationElementOrder::Fixed);
         plus_button.setTranslatesAutoresizingMaskIntoConstraints(false);
         plus_button.setAccessibilityLabel(Some(&NSString::from_str("聊天选项与扩展工具")), mtm);
 
-        let wand_handler: RcBlock<dyn Fn(NonNull<UIAction>)> = {
-            let win = window.clone();
-            RcBlock::new(move |_action: NonNull<UIAction>| emit_action(&win, "wand"))
-        };
-        let wand_action =
-            unsafe { UIAction::actionWithHandler(RcBlock::as_ptr(&wand_handler), mtm) };
         let wand_config = UIButtonConfiguration::plainButtonConfiguration(mtm);
         if let Ok(wand_img) = system_image("wand.and.stars") {
             wand_config.setImage(Some(&wand_img));
@@ -266,8 +263,9 @@ impl NativeInputBar {
         ));
         wand_config.setCornerStyle(UIButtonConfigurationCornerStyle::Capsule);
         wand_config.setBaseForegroundColor(Some(&UIColor::labelColor()));
-        let wand_button =
-            UIButton::buttonWithConfiguration_primaryAction(&wand_config, Some(&wand_action));
+        let wand_button = UIButton::buttonWithConfiguration_primaryAction(&wand_config, None);
+        wand_button.setShowsMenuAsPrimaryAction(true);
+        wand_button.setPreferredMenuElementOrder(UIContextMenuConfigurationElementOrder::Fixed);
         wand_button.setTranslatesAutoresizingMaskIntoConstraints(false);
         wand_button.setHidden(!wand_pinned);
         wand_button.setAccessibilityLabel(Some(&NSString::from_str("魔棒扩展菜单")), mtm);
@@ -442,11 +440,12 @@ impl NativeInputBar {
             generating: false,
             visible: true,
             wand_pinned,
+            wand_items: Vec::new(),
             action_visual: ActionButtonVisual::ContinueRightArrow,
             syncing_from_web: false,
             window,
         };
-        bar.rebuild_plus_menu();
+        bar.rebuild_menus();
         bar.update_visibility();
         bar
     }
@@ -467,6 +466,10 @@ impl NativeInputBar {
         }
         self.generating = state.generating;
         self.visible = state.visible;
+        let wand_changed = self.wand_items != state.wand_items;
+        if wand_changed {
+            self.wand_items = state.wand_items;
+        }
 
         if let Some(incoming_text) = state.text {
             let current = self.text_view.text().to_string();
@@ -480,6 +483,9 @@ impl NativeInputBar {
         }
 
         self.refresh_action_button();
+        if wand_changed {
+            self.rebuild_menus();
+        }
         self.update_visibility();
     }
 
@@ -514,7 +520,7 @@ impl NativeInputBar {
         self.wand_pinned = !self.wand_pinned;
         save_wand_pinned(self.wand_pinned);
         self.wand_button.setHidden(!self.wand_pinned);
-        self.rebuild_plus_menu();
+        self.rebuild_menus();
         let text = self.text_view.text().to_string();
         self.update_layout_for_text(&text);
     }
@@ -607,10 +613,14 @@ impl NativeInputBar {
             .setAccessibilityLabel(Some(&NSString::from_str(label)), mtm);
     }
 
-    fn rebuild_plus_menu(&self) {
+    fn rebuild_menus(&self) {
         let mtm = self.capsule.mtm();
-        let menu = build_plus_menu(self.wand_pinned, &self.window, mtm);
+        let menu = build_plus_menu(&self.wand_items, self.wand_pinned, &self.window, mtm);
         self.plus_button.setMenu(Some(&menu));
+        let wand_children =
+            build_wand_menu_children(&self.wand_items, self.wand_pinned, &self.window, mtm);
+        let wand_menu = UIMenu::menuWithChildren(&NSArray::from_retained_slice(&wand_children), mtm);
+        self.wand_button.setMenu(Some(&wand_menu));
     }
 
     fn update_visibility(&self) {
@@ -685,7 +695,126 @@ fn menu_action(
     Retained::into_super(action)
 }
 
+fn wand_sf_symbol(icon_hint: Option<&str>) -> &'static str {
+    match icon_hint.unwrap_or("") {
+        "fa-paperclip" => "paperclip",
+        "fa-book-open-reader" | "fa-database" => "books.vertical",
+        "fa-image" | "fa-images" => "photo",
+        "fa-paintbrush" | "fa-palette" => "paintbrush",
+        "fa-language" => "character.book.closed",
+        "fa-keyboard" => "keyboard",
+        "fa-radio" | "fa-volume-high" => "speaker.wave.2",
+        "fa-circle-play" | "fa-play" => "play.circle",
+        "fa-stop-circle" | "fa-stop" => "stop.circle",
+        "fa-sd-card" => "photo.on.rectangle",
+        "fa-dice" | "fa-dice-d20" => "dice",
+        "fa-1" | "fa-calculator" => "number",
+        "fa-magnifying-glass" => "magnifyingglass",
+        "fa-note-sticky" | "fa-book" => "note.text",
+        "fa-chess" => "checkerboard.rectangle",
+        "fa-bullseye" => "target",
+        "fa-gear" | "fa-sliders" => "gearshape",
+        "fa-display" | "fa-desktop" => "macwindow",
+        "fa-sparkles" => "sparkles",
+        _ => "wand.and.stars",
+    }
+}
+
+fn build_wand_menu_children(
+    wand_items: &[NativeWandMenuItem],
+    wand_pinned: bool,
+    window: &WebviewWindow,
+    mtm: MainThreadMarker,
+) -> Vec<Retained<UIMenuElement>> {
+    let mut actions: Vec<Retained<UIMenuElement>> = Vec::new();
+    if wand_items.is_empty() {
+        let noop_handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
+            RcBlock::new(|_action: NonNull<UIAction>| {});
+        let empty_icon = system_image("sparkles").ok();
+        let empty_action = unsafe {
+            UIAction::actionWithTitle_image_identifier_handler(
+                &NSString::from_str("暂无已启用的扩展工具"),
+                empty_icon.as_deref(),
+                None,
+                RcBlock::as_ptr(&noop_handler),
+                mtm,
+            )
+        };
+        empty_action.setAttributes(UIMenuElementAttributes::Disabled);
+        actions.push(Retained::into_super(empty_action));
+        actions.push(menu_action(
+            "打开原扩展菜单",
+            "wand.and.stars",
+            "wand",
+            false,
+            window,
+            mtm,
+        ));
+    } else {
+        for item in wand_items {
+            let win = window.clone();
+            let item_id = item.id.clone();
+            let handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
+                RcBlock::new(move |_action: NonNull<UIAction>| emit_wand_item(&win, &item_id));
+            let image = system_image(wand_sf_symbol(item.icon_hint.as_deref())).ok();
+            let action = unsafe {
+                UIAction::actionWithTitle_image_identifier_handler(
+                    &NSString::from_str(&item.title),
+                    image.as_deref(),
+                    None,
+                    RcBlock::as_ptr(&handler),
+                    mtm,
+                )
+            };
+            actions.push(Retained::into_super(action));
+        }
+    }
+
+    let items_inline = UIMenu::menuWithTitle_image_identifier_options_children(
+        &NSString::from_str(""),
+        None,
+        None,
+        UIMenuOptions::DisplayInline,
+        &NSArray::from_retained_slice(&actions),
+        mtm,
+    );
+
+    let pin_handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
+        RcBlock::new(move |_action: NonNull<UIAction>| {
+            DispatchQueue::main().exec_async(|| {
+                super::ios_window_layout::toggle_wand_pinned();
+            });
+        });
+    let pin_icon = system_image("pin").ok();
+    let pin_action = unsafe {
+        UIAction::actionWithTitle_image_identifier_handler(
+            &NSString::from_str("在底栏独立显示魔棒"),
+            pin_icon.as_deref(),
+            None,
+            RcBlock::as_ptr(&pin_handler),
+            mtm,
+        )
+    };
+    if wand_pinned {
+        pin_action.setState(UIMenuElementState::On);
+    }
+    let pin_inline = UIMenu::menuWithTitle_image_identifier_options_children(
+        &NSString::from_str(""),
+        None,
+        None,
+        UIMenuOptions::DisplayInline,
+        &NSArray::from_retained_slice(&[Retained::into_super(pin_action)]),
+        mtm,
+    );
+
+    vec![
+        Retained::into_super(items_inline),
+        Retained::into_super(pin_inline),
+    ]
+}
+
 fn build_plus_menu(
+    wand_items: &[NativeWandMenuItem],
     wand_pinned: bool,
     window: &WebviewWindow,
     mtm: MainThreadMarker,
@@ -729,43 +858,15 @@ fn build_plus_menu(
         mtm,
     );
 
-    // Bottommost submenu: "魔棒 · 扩展工具 >" (Apple Notes chevron style).
-    let open_wand = menu_action("打开扩展快捷菜单", "wand.and.stars", "wand", false, window, mtm);
-    let pin_handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
-        RcBlock::new(move |_action: NonNull<UIAction>| {
-            DispatchQueue::main().exec_async(|| {
-                super::ios_window_layout::toggle_wand_pinned();
-            });
-        });
-    let pin_icon = system_image("pin").ok();
-    let pin_action = unsafe {
-        UIAction::actionWithTitle_image_identifier_handler(
-            &NSString::from_str("在底栏独立显示魔棒"),
-            pin_icon.as_deref(),
-            None,
-            RcBlock::as_ptr(&pin_handler),
-            mtm,
-        )
-    };
-    if wand_pinned {
-        pin_action.setState(UIMenuElementState::On);
-    }
-    let pin_inline = UIMenu::menuWithTitle_image_identifier_options_children(
-        &NSString::from_str(""),
-        None,
-        None,
-        UIMenuOptions::DisplayInline,
-        &NSArray::from_retained_slice(&[Retained::into_super(pin_action)]),
-        mtm,
-    );
-
+    // Bottommost submenu: "魔棒 · 扩展工具 >" directly listing extension items (Apple Notes chevron style).
     let wand_icon = system_image("wand.and.stars").ok();
+    let wand_children = build_wand_menu_children(wand_items, wand_pinned, window, mtm);
     let wand_submenu = UIMenu::menuWithTitle_image_identifier_options_children(
         &NSString::from_str("魔棒 · 扩展工具"),
         wand_icon.as_deref(),
         None,
         UIMenuOptions::empty(),
-        &NSArray::from_retained_slice(&[open_wand, Retained::into_super(pin_inline)]),
+        &NSArray::from_retained_slice(&wand_children),
         mtm,
     );
     let wand_section = UIMenu::menuWithTitle_image_identifier_options_children(
@@ -812,5 +913,14 @@ fn emit_action(window: &WebviewWindow, action: &str) {
         "window.dispatchEvent(new CustomEvent('tt-input-bar-action',{{detail:{detail}}}));"
     )) {
         tracing::warn!("Emit native input bar action {action}: {error}");
+    }
+}
+
+fn emit_wand_item(window: &WebviewWindow, item_id: &str) {
+    let detail = serde_json::json!({ "action": "wand_item", "itemId": item_id });
+    if let Err(error) = window.eval(format!(
+        "window.dispatchEvent(new CustomEvent('tt-input-bar-action',{{detail:{detail}}}));"
+    )) {
+        tracing::warn!("Emit native input bar wand item {item_id}: {error}");
     }
 }

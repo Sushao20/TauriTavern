@@ -50,3 +50,12 @@
 :root[data-tt-native-input="true"] #chat {
     padding-bottom: 76px;
 }
+
+/* Keep SillyTavern error/info toasts below the floating native top bar and above the bottom input island. */
+:root[data-tt-drawer-bar="top"] > body > #toast-container:not(.toast-bottom-center):not(.toast-bottom-full-width):not(.toast-bottom-left):not(.toast-bottom-right) {
+    margin-top: 66px;
+}
+
+:root[data-tt-native-input="true"] > body > #toast-container:is(.toast-bottom-center, .toast-bottom-full-width, .toast-bottom-left, .toast-bottom-right) {
+    margin-bottom: 72px;
+}

@@ -76,6 +76,15 @@ pub struct WindowWallpaper {
     pub position: String,
 }
 
+/// A single clickable extension action mirrored from `#extensionsMenu` into the native iOS menu.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeWandMenuItem {
+    pub id: String,
+    pub title: String,
+    pub icon_hint: Option<String>,
+}
+
 /// State synchronized from the web chat input to the native iOS Liquid Glass input island.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,4 +94,6 @@ pub struct NativeInputBarState {
     pub placeholder: String,
     pub generating: bool,
     pub visible: bool,
+    #[serde(default)]
+    pub wand_items: Vec<NativeWandMenuItem>,
 }

@@ -6,6 +6,7 @@ let active = false;
 let scheduled = false;
 let lastObservedWebText = '';
 let lastPublishedKey = null;
+let wandItemElements = new Map();
 
 const IGNORED_BODY_IDS = new Set([
     'sheld',
@@ -18,6 +19,110 @@ const IGNORED_BODY_IDS = new Set([
     'extensionsMenu',
     'secrets_datalists',
 ]);
+
+const FA_MODIFIER_CLASSES = new Set([
+    'fa-solid',
+    'fa-regular',
+    'fa-brands',
+    'fa-light',
+    'fa-thin',
+    'fa-duotone',
+    'fa-fw',
+    'fa-lg',
+    'fa-sm',
+    'fa-xs',
+    'fa-xl',
+    'fa-2x',
+    'fa-spin',
+    'fa-pulse',
+    'fa-border',
+    'fa-pull-left',
+    'fa-pull-right',
+]);
+
+function isElementHiddenInWandMenu(el, menuRoot) {
+    let node = el;
+    while (node && node !== menuRoot) {
+        if (node instanceof HTMLElement) {
+            if (
+                node.hidden
+                || node.style.display === 'none'
+                || node.classList.contains('displayNone')
+                || getComputedStyle(node).display === 'none'
+            ) {
+                return true;
+            }
+        }
+        node = node.parentElement;
+    }
+    return false;
+}
+
+function extractFaIconHint(el) {
+    const iconEl = el.matches('[class*="fa-"]') ? el : el.querySelector('[class*="fa-"]');
+    if (!(iconEl instanceof HTMLElement)) return null;
+    for (const cls of iconEl.classList) {
+        if (cls.startsWith('fa-') && !FA_MODIFIER_CLASSES.has(cls)) {
+            return cls;
+        }
+    }
+    return null;
+}
+
+function collectWandMenuItems() {
+    const menu = document.getElementById('extensionsMenu');
+    if (!(menu instanceof HTMLElement)) {
+        wandItemElements.clear();
+        return [];
+    }
+
+    const candidates = menu.querySelectorAll(
+        '.list-group-item, .interactable, button, .extension_container > div, :scope > div:not(.extension_container)',
+    );
+    const items = [];
+    const seenEls = new Set();
+    const usedIds = new Set();
+    const nextMap = new Map();
+
+    for (const el of candidates) {
+        if (!(el instanceof HTMLElement)) continue;
+        if (el.classList.contains('extension_container')) continue;
+        if (seenEls.has(el)) continue;
+
+        let ancestorCollected = false;
+        for (const existing of seenEls) {
+            if (existing.contains(el)) {
+                ancestorCollected = true;
+                break;
+            }
+        }
+        if (ancestorCollected) continue;
+
+        if (isElementHiddenInWandMenu(el, menu)) continue;
+
+        const rawTitle = el.querySelector('span')?.textContent
+            || el.textContent
+            || el.getAttribute('title')
+            || el.getAttribute('aria-label')
+            || '';
+        const title = rawTitle.replace(/\s+/g, ' ').trim();
+        if (!title) continue;
+
+        const id = (el.id && !usedIds.has(el.id)) ? el.id : `tt_wand_${items.length}`;
+        usedIds.add(id);
+        seenEls.add(el);
+        nextMap.set(id, el);
+        items.push({
+            id,
+            title,
+            iconHint: extractFaIconHint(el),
+        });
+        if (items.length >= 24) break;
+    }
+
+    wandItemElements = nextMap;
+    return items;
+}
 
 function isAnyDrawerOpen() {
     return Boolean(document.querySelector('#top-settings-holder > .drawer > .drawer-content.openDrawer'));
@@ -93,6 +198,7 @@ async function publishState(includeText) {
             : '输入想发送的消息，或输入 /? 获取帮助',
         generating: isGenerating(),
         visible: !isAnyDrawerOpen() && !isOtherInputFocused() && !hasBlockingBottomOverlay(),
+        wandItems: collectWandMenuItems(),
     };
 
     const key = JSON.stringify(payload);
@@ -131,6 +237,15 @@ function handleNativeAction(detail) {
     if (action === 'stop') {
         document.getElementById('mes_stop')?.click();
         scheduleSync(false);
+        return;
+    }
+
+    if (action === 'wand_item' && typeof detail.itemId === 'string') {
+        const target = wandItemElements.get(detail.itemId) || document.getElementById(detail.itemId);
+        if (target instanceof HTMLElement) {
+            target.click();
+            scheduleSync(false);
+        }
         return;
     }
 
@@ -189,6 +304,7 @@ export function installNativeInputBar(context) {
         });
         document.addEventListener('focusin', () => scheduleSync(false));
         document.addEventListener('focusout', () => scheduleSync(false));
+        setTimeout(() => scheduleSync(false), 1500);
     };
 
     if (document.readyState === 'loading') {
