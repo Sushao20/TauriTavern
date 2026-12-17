@@ -6,9 +6,7 @@ use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
-use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
-};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_core_foundation::{CGAffineTransform, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSObjectProtocol, NSString, NSUserDefaults};
 use objc2_ui_kit::{
@@ -429,7 +427,7 @@ impl NativeInputBar {
 
         NSLayoutConstraint::activateConstraints(&single_constraints, mtm);
 
-        let mut bar = Self {
+        let bar = Self {
             capsule,
             plus_button,
             wand_button,
@@ -641,7 +639,7 @@ fn action_button_configuration(
     config.setPreferredSymbolConfigurationForImage(Some(
         &UIImageSymbolConfiguration::configurationWithPointSize_weight(
             SYMBOL_POINT_SIZE,
-            UIImageSymbolWeight::SemiBold,
+            UIImageSymbolWeight::Semibold,
         ),
     ));
     config.setCornerStyle(UIButtonConfigurationCornerStyle::Capsule);

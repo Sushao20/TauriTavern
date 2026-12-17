@@ -60,6 +60,8 @@ jobs:
         env:
           TAURITAVERN_IOS_POLICY_PROFILE: full
           CI: "true"
+          CARGO_PROFILE_RELEASE_LTO: "thin"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: node scripts/tauri-app.mjs --prepare-frontend ios build --no-sign --ci --verbose
 
       - name: Collect unsigned IPA
