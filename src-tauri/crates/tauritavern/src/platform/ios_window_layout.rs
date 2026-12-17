@@ -275,7 +275,7 @@ impl WindowHost {
             }
             return;
         };
-        if let Some(stale) = slot.take_if(|bar| bar.edge() != system_bar.edge) {
+        if let Some(stale) = slot.take_if(|bar| bar.system_bar() != system_bar) {
             stale.remove();
         }
         match slot.as_mut() {
@@ -311,7 +311,7 @@ impl WindowHost {
         }
         let Some(window) = self.window() else { return };
         let drawer_bar = SystemBar::hosting_drawers(self);
-        if self.avoid_corners(drawer_bar.is_some()) {
+        if self.avoid_corners(drawer_bar.is_some_and(|bar| !bar.floating)) {
             // The next layout pass publishes the settled content edges.
             self.setNeedsLayout();
             return;
@@ -547,6 +547,27 @@ pub(super) async fn set_drawer_bar_items(
     items: Vec<DrawerBarItem>,
 ) -> Result<(), DomainError> {
     with_host(app, move |host| host.set_drawer_bar_items(items)).await
+}
+
+pub(super) fn toggle_pinned_drawer_id(id: String) {
+    super::ios_drawer_bar::toggle_pinned_id(&id);
+    refresh_drawer_bar_from_host();
+}
+
+pub(super) fn reset_pinned_drawer_ids() {
+    super::ios_drawer_bar::reset_pinned_ids();
+    refresh_drawer_bar_from_host();
+}
+
+fn refresh_drawer_bar_from_host() {
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            let items = host.ivars().drawer_bar_items.borrow();
+            if let Some(bar) = host.ivars().drawer_bar.borrow_mut().as_mut() {
+                bar.set_items(&items);
+            }
+        }
+    });
 }
 
 pub(super) async fn begin_backdrop(

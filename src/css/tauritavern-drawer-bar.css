@@ -20,3 +20,12 @@
 :root[data-tt-drawer-bar] :is(#top-bar, #top-settings-holder > .drawer > .drawer-toggle) {
     display: none;
 }
+
+/* Reserve initial breathing room below the floating native top bar while allowing chat scroll behind it. */
+:root[data-tt-drawer-bar="top"] #chat {
+    padding-top: 64px;
+}
+
+:root[data-tt-drawer-bar="top"] #top-settings-holder > .drawer > .drawer-content {
+    padding-top: 64px;
+}
