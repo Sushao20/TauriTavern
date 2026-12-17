@@ -17,10 +17,12 @@ use objc2_ui_kit::{
 use tauri::{AppHandle, WebviewWindow};
 use tt_adapter_media::window_backdrop::{BackdropStrip, StripEdge};
 use tt_contracts::window_layout::{
-    DrawerBar, DrawerBarEdge, DrawerBarItem, WindowBackdropRequest, WindowInsets, WindowSnapshot,
+    DrawerBar, DrawerBarEdge, DrawerBarItem, NativeInputBarState, WindowBackdropRequest,
+    WindowInsets, WindowSnapshot,
 };
 
 use super::ios_drawer_bar::{BarItem, NativeDrawerBar, SystemBar, resolve_items};
+use super::ios_input_bar::NativeInputBar;
 use super::window_layout::WallpaperRenderTarget;
 use tt_domain::errors::DomainError;
 
@@ -37,6 +39,7 @@ struct WindowHostIvars {
     corner_top: RefCell<Option<Retained<NSLayoutConstraint>>>,
     drawer_bar: RefCell<Option<NativeDrawerBar>>,
     drawer_bar_items: RefCell<Vec<BarItem>>,
+    input_bar: RefCell<Option<NativeInputBar>>,
     installing: Cell<bool>,
 }
 
@@ -236,6 +239,9 @@ impl WindowHost {
         if let Some(bar) = self.ivars().drawer_bar.borrow().as_ref() {
             bar.set_status_bar_style(style);
         }
+        if let Some(input) = self.ivars().input_bar.borrow().as_ref() {
+            input.set_status_bar_style(style);
+        }
         if let Some(controller) = self.window().and_then(|window| window.rootViewController()) {
             controller.setNeedsStatusBarAppearanceUpdate();
         }
@@ -286,6 +292,14 @@ impl WindowHost {
                 bar.set_items(&self.ivars().drawer_bar_items.borrow());
                 bar.set_status_bar_style(self.ivars().status_bar_style.get());
                 *slot = Some(bar);
+            }
+        }
+        if system_bar.floating {
+            let mut input_slot = self.ivars().input_bar.borrow_mut();
+            if input_slot.is_none() {
+                let input = NativeInputBar::install(self, self.ivars().window.clone());
+                input.set_status_bar_style(self.ivars().status_bar_style.get());
+                *input_slot = Some(input);
             }
         }
     }
@@ -409,6 +423,7 @@ pub unsafe fn install(webview: &UIView, window: WebviewWindow) {
         corner_top: RefCell::new(None),
         drawer_bar: RefCell::new(None),
         drawer_bar_items: RefCell::new(Vec::new()),
+        input_bar: RefCell::new(None),
         installing: Cell::new(true),
     });
     let host: Retained<WindowHost> =
@@ -547,6 +562,49 @@ pub(super) async fn set_drawer_bar_items(
     items: Vec<DrawerBarItem>,
 ) -> Result<(), DomainError> {
     with_host(app, move |host| host.set_drawer_bar_items(items)).await
+}
+
+pub(super) async fn set_input_bar_state(
+    app: &AppHandle,
+    state: NativeInputBarState,
+) -> Result<(), DomainError> {
+    with_host(app, move |host| {
+        if let Some(input) = host.ivars().input_bar.borrow_mut().as_mut() {
+            input.apply_state(state);
+        }
+        Ok(())
+    })
+    .await
+}
+
+pub(super) fn on_native_input_text_changed() {
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            if let Some(input) = host.ivars().input_bar.borrow_mut().as_mut() {
+                input.handle_text_changed();
+            }
+        }
+    });
+}
+
+pub(super) fn on_native_input_primary_action() {
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            if let Some(input) = host.ivars().input_bar.borrow_mut().as_mut() {
+                input.handle_primary_action();
+            }
+        }
+    });
+}
+
+pub(super) fn toggle_wand_pinned() {
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            if let Some(input) = host.ivars().input_bar.borrow_mut().as_mut() {
+                input.toggle_wand_pinned();
+            }
+        }
+    });
 }
 
 pub(super) fn toggle_pinned_drawer_id(id: String) {

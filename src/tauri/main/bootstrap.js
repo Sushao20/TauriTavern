@@ -1,6 +1,7 @@
 import { installWindowLayout } from '../../scripts/util/window-layout.js';
 import { installWindowBackdrop } from '../../scripts/window-backdrop.js';
 import { installDrawerBar } from '../../scripts/drawer-bar.js';
+import { installNativeInputBar } from '../../scripts/native-input-bar.js';
 import { invoke } from '../../tauri-bridge.js';
 import { eventSource, event_types } from '../../scripts/events.js';
 import { createTauriMainContext } from './context.js';
@@ -388,6 +389,7 @@ export function bootstrapTauriMain() {
     runAfterTauriReady(() => {
         installWindowBackdrop(context);
         installDrawerBar(context);
+        installNativeInputBar(context);
         void installWindowLayout(context).catch(error => console.error('[TauriTavern] Window layout:', error));
     });
 

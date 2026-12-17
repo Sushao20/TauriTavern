@@ -3,7 +3,9 @@ use crate::{
     presentation::errors::CommandError,
 };
 use tauri::AppHandle;
-use tt_contracts::window_layout::{DrawerBarItem, WindowBackdropRequest, WindowSnapshot};
+use tt_contracts::window_layout::{
+    DrawerBarItem, NativeInputBarState, WindowBackdropRequest, WindowSnapshot,
+};
 
 #[tauri::command]
 pub async fn get_window_snapshot(app: AppHandle) -> Result<Option<WindowSnapshot>, CommandError> {
@@ -16,6 +18,16 @@ pub async fn set_drawer_bar_items(
     items: Vec<DrawerBarItem>,
 ) -> Result<(), CommandError> {
     window_layout::set_drawer_bar_items(&app, items)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn set_input_bar_state(
+    app: AppHandle,
+    state: NativeInputBarState,
+) -> Result<(), CommandError> {
+    window_layout::set_input_bar_state(&app, state)
         .await
         .map_err(Into::into)
 }

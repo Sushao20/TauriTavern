@@ -2,7 +2,9 @@
 use tauri::AppHandle;
 #[cfg(mobile)]
 use tauri::Manager;
-use tt_contracts::window_layout::{DrawerBarItem, WindowBackdropRequest, WindowSnapshot};
+use tt_contracts::window_layout::{
+    DrawerBarItem, NativeInputBarState, WindowBackdropRequest, WindowSnapshot,
+};
 use tt_domain::errors::DomainError;
 
 #[cfg(target_os = "ios")]
@@ -43,6 +45,19 @@ pub async fn set_drawer_bar_items(
         Err(DomainError::InvalidData(
             "The native drawer bar is drawn by the iOS host".into(),
         ))
+    }
+}
+
+pub async fn set_input_bar_state(
+    app: &AppHandle,
+    state: NativeInputBarState,
+) -> Result<(), DomainError> {
+    #[cfg(target_os = "ios")]
+    return native::set_input_bar_state(app, state).await;
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (app, state);
+        Ok(())
     }
 }
 

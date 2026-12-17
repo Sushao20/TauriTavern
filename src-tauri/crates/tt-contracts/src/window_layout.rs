@@ -75,3 +75,14 @@ pub struct WindowWallpaper {
     pub size: String,
     pub position: String,
 }
+
+/// State synchronized from the web chat input to the native iOS Liquid Glass input island.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeInputBarState {
+    /// When `Some`, updates the native text view if different from its current text.
+    pub text: Option<String>,
+    pub placeholder: String,
+    pub generating: bool,
+    pub visible: bool,
+}

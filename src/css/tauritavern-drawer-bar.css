@@ -29,3 +29,24 @@
 :root[data-tt-drawer-bar="top"] #top-settings-holder > .drawer > .drawer-content {
     padding-top: 64px;
 }
+
+/* Native iOS bottom input island replaces the cramped web input row while keeping Quick Replies above it. */
+:root[data-tt-native-input="true"] #nonQRFormItems {
+    opacity: 0;
+    height: 0;
+    overflow: hidden;
+    pointer-events: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+:root[data-tt-native-input="true"] #form_sheld {
+    padding-bottom: 68px;
+    background: transparent;
+    border-top-color: transparent;
+}
+
+:root[data-tt-native-input="true"] #chat {
+    padding-bottom: 76px;
+}
