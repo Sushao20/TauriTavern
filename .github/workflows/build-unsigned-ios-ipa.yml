@@ -23,7 +23,7 @@ jobs:
   build-ios-ipa:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Select Xcode (iOS 26+ SDK)
         run: |
@@ -44,11 +44,12 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
 
-      - uses: pnpm/setup@v2
+      - uses: actions/setup-node@v7
         with:
-          runtime: node@22
-          cache: true
-          install: false
+          node-version: 22
+
+      - name: Install pnpm (Intel macOS compatible)
+        run: npm install -g pnpm@11.22.0 && pnpm --version
 
       - run: pnpm install --frozen-lockfile
 
@@ -89,7 +90,7 @@ jobs:
           ls -lh TauriTavern-LiquidGlass-unsigned.ipa
 
       - name: Upload unsigned IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: TauriTavern-LiquidGlass-unsigned-ipa
           path: TauriTavern-LiquidGlass-unsigned.ipa

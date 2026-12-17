@@ -7,14 +7,59 @@ let scheduled = false;
 let lastObservedWebText = '';
 let lastPublishedKey = null;
 
+const IGNORED_BODY_IDS = new Set([
+    'sheld',
+    'top-settings-holder',
+    'bg1',
+    'preloader',
+    'top-bar',
+    'character_context_menu',
+    'options',
+    'extensionsMenu',
+    'secrets_datalists',
+]);
+
 function isAnyDrawerOpen() {
     return Boolean(document.querySelector('#top-settings-holder > .drawer > .drawer-content.openDrawer'));
 }
 
-function isChatEditorFocused() {
+function isOtherInputFocused() {
     const activeEl = document.activeElement;
     if (!(activeEl instanceof HTMLElement)) return false;
-    return Boolean(activeEl.closest('#chat') && activeEl.matches('textarea, input, [contenteditable="true"]'));
+    if (activeEl.id === 'send_textarea') return false;
+    return activeEl.matches('textarea, input, [contenteditable="true"]');
+}
+
+function hasBlockingBottomOverlay() {
+    if (document.querySelector(':modal')) return true;
+
+    for (const popup of document.querySelectorAll('.popup, .dialogue_popup, .shadow_popup')) {
+        if (popup instanceof HTMLElement && popup.checkVisibility()) {
+            return true;
+        }
+    }
+
+    const minWidth = window.innerWidth * 0.5;
+    const minHeight = window.innerHeight * 0.25;
+    const bottomEdge = window.innerHeight - 96;
+
+    for (const child of document.body.children) {
+        if (!(child instanceof HTMLElement)) continue;
+        if (IGNORED_BODY_IDS.has(child.id)) continue;
+        const tag = child.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK' || tag === 'TEMPLATE') continue;
+        if (!child.checkVisibility()) continue;
+
+        const style = getComputedStyle(child);
+        if (style.position !== 'fixed' && style.position !== 'absolute') continue;
+
+        const rect = child.getBoundingClientRect();
+        if (rect.width >= minWidth && rect.height >= minHeight && rect.bottom >= bottomEdge) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 function isGenerating() {
@@ -47,7 +92,7 @@ async function publishState(includeText) {
             ? textarea.placeholder
             : '输入想发送的消息，或输入 /? 获取帮助',
         generating: isGenerating(),
-        visible: !document.querySelector(':modal') && !isAnyDrawerOpen() && !isChatEditorFocused(),
+        visible: !isAnyDrawerOpen() && !isOtherInputFocused() && !hasBlockingBottomOverlay(),
     };
 
     const key = JSON.stringify(payload);
@@ -133,23 +178,15 @@ export function installNativeInputBar(context) {
     const observer = new MutationObserver(() => scheduleSync(false));
     const attachObservers = () => {
         const textarea = document.getElementById('send_textarea');
-        const mesStop = document.getElementById('mes_stop');
-        const sendForm = document.getElementById('send_form');
-        const topHolder = document.getElementById('top-settings-holder');
         if (textarea) {
-            observer.observe(textarea, { attributes: true, attributeFilter: ['placeholder'] });
             textarea.addEventListener('input', () => scheduleSync(false));
         }
-        if (mesStop) {
-            observer.observe(mesStop, { attributes: true, attributeFilter: ['style', 'class'] });
-        }
-        if (sendForm) {
-            observer.observe(sendForm, { attributes: true, attributeFilter: ['class'] });
-        }
-        if (topHolder) {
-            observer.observe(topHolder, { subtree: true, attributes: true, attributeFilter: ['class'] });
-        }
-        observer.observe(document.body, { childList: true, attributes: true, attributeFilter: ['data-generating'] });
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['style', 'class', 'hidden', 'open', 'placeholder', 'data-generating'],
+        });
         document.addEventListener('focusin', () => scheduleSync(false));
         document.addEventListener('focusout', () => scheduleSync(false));
     };
