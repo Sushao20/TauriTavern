@@ -53,40 +53,20 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Build frontend bundle
-        run: pnpm run web:build
-
       - name: Enable HTTP access for standard mobile bundle
         run: ./scripts/ci/configure-mobile-http.sh enable ios
 
-      - name: Build unsigned iOS app
-        working-directory: src-tauri/crates/tauritavern/gen/apple
+      - name: Build unsigned iOS IPA
         env:
           TAURITAVERN_IOS_POLICY_PROFILE: full
-          TAURITAVERN_SKIP_WEB_BUILD: "1"
-        run: |
-          xcodebuild build \
-            -project tauritavern.xcodeproj \
-            -scheme tauritavern_iOS \
-            -configuration release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            ARCHS=arm64 \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            SYMROOT="$(pwd)/build-unsigned"
+          CI: "true"
+        run: node scripts/tauri-app.mjs --prepare-frontend ios build --no-sign --ci --verbose
 
-      - name: Package unsigned IPA
+      - name: Collect unsigned IPA
         run: |
-          APP_PATH="$(find src-tauri/crates/tauritavern/gen/apple/build-unsigned -maxdepth 3 -name "*.app" | head -n 1)"
-          test -n "$APP_PATH" || { echo "No .app bundle found" >&2; exit 1; }
-          rm -rf Payload TauriTavern-LiquidGlass-unsigned.ipa
-          mkdir -p Payload
-          cp -R "$APP_PATH" Payload/
-          zip -r TauriTavern-LiquidGlass-unsigned.ipa Payload
+          IPA_PATH="$(find src-tauri/crates/tauritavern/gen/apple -name "*.ipa" | head -n 1)"
+          test -n "$IPA_PATH" || { echo "No .ipa found under gen/apple" >&2; find src-tauri/crates/tauritavern/gen/apple -maxdepth 4; exit 1; }
+          cp "$IPA_PATH" TauriTavern-LiquidGlass-unsigned.ipa
           ls -lh TauriTavern-LiquidGlass-unsigned.ipa
 
       - name: Upload unsigned IPA artifact
