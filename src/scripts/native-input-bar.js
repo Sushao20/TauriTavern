@@ -525,10 +525,187 @@ function handleNativeAction(detail) {
     }
 }
 
+const DEFAULT_LIQUID_GLASS_STYLE = {
+    topBarMode: 'standard',
+    sideMargin: 20,
+    restingBottom: 28,
+    bottomRadius: 26,
+};
+
+function syncStylePanelVisibility(enabled) {
+    const panel = document.getElementById('tt_ios_liquid_glass_style_panel');
+    if (panel instanceof HTMLElement) {
+        panel.hidden = !enabled;
+    }
+}
+
+function buildStyleEditorPanel(safeInvoke, initialStyle, enabled) {
+    const styleState = {
+        ...DEFAULT_LIQUID_GLASS_STYLE,
+        ...(initialStyle || {}),
+    };
+
+    const panel = document.createElement('details');
+    panel.id = 'tt_ios_liquid_glass_style_panel';
+    panel.hidden = !enabled;
+    panel.style.cssText = [
+        'margin: 0 0 10px',
+        'padding: 8px 12px',
+        'border-radius: 12px',
+        'border: 1px solid rgba(255, 255, 255, 0.14)',
+        'background: rgba(255, 255, 255, 0.05)',
+    ].join(';');
+
+    const summary = document.createElement('summary');
+    summary.textContent = 'iOS 液态玻璃样式编辑';
+    summary.style.cssText = 'cursor: pointer; font-weight: 600; font-size: 0.95em; user-select: none;';
+    panel.append(summary);
+
+    const body = document.createElement('div');
+    body.style.cssText = 'display: flex; flex-direction: column; gap: 10px; margin-top: 10px;';
+
+    // Top bar mode selector.
+    const modeRow = document.createElement('label');
+    modeRow.style.cssText = 'display: flex; flex-direction: column; gap: 4px; font-size: 0.9em;';
+    const modeTitle = document.createElement('span');
+    modeTitle.textContent = '顶栏显示模式';
+    const modeSelect = document.createElement('select');
+    modeSelect.id = 'tt_ios_lg_top_bar_mode';
+    modeSelect.className = 'text_pole';
+    const modeOptions = [
+        ['standard', '标准模式（精简 + 三点）'],
+        ['collapsible', '左上角收起模式'],
+        ['all', '原版全展开模式（隐藏三点）'],
+    ];
+    for (const [val, text] of modeOptions) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        modeSelect.append(opt);
+    }
+    modeSelect.value = styleState.topBarMode;
+    const modeHint = document.createElement('small');
+    modeHint.textContent = '提示：全展开模式会隐藏右上角三点按钮，如需切回模式或调序，可在此处随时修改。';
+    modeHint.style.opacity = '0.72';
+    modeRow.append(modeTitle, modeSelect, modeHint);
+    body.append(modeRow);
+
+    let pushTimer = 0;
+    const pushStyle = (immediate = false) => {
+        const send = () => {
+            pushTimer = 0;
+            safeInvoke('set_liquid_glass_style', { style: { ...styleState } })
+                .then((saved) => {
+                    if (!saved || typeof saved !== 'object') return;
+                    Object.assign(styleState, saved);
+                })
+                .catch((error) => console.warn('[TauriTavern] Update Liquid Glass style:', error));
+        };
+        if (pushTimer) {
+            clearTimeout(pushTimer);
+            pushTimer = 0;
+        }
+        if (immediate) {
+            send();
+        } else {
+            pushTimer = setTimeout(send, 80);
+        }
+    };
+
+    const makeSlider = (id, labelText, key, min, max, step = 1) => {
+        const wrap = document.createElement('label');
+        wrap.style.cssText = 'display: flex; flex-direction: column; gap: 3px; font-size: 0.9em;';
+        const header = document.createElement('div');
+        header.style.cssText = 'display: flex; justify-content: space-between; align-items: center;';
+        const titleEl = document.createElement('span');
+        titleEl.textContent = labelText;
+        const valEl = document.createElement('span');
+        valEl.style.opacity = '0.8';
+        valEl.textContent = `${Number(styleState[key]).toFixed(0)} pt`;
+        header.append(titleEl, valEl);
+
+        const input = document.createElement('input');
+        input.id = id;
+        input.type = 'range';
+        input.min = String(min);
+        input.max = String(max);
+        input.step = String(step);
+        input.value = String(styleState[key]);
+        input.addEventListener('input', () => {
+            const num = Number(input.value);
+            styleState[key] = num;
+            valEl.textContent = `${num.toFixed(0)} pt`;
+            pushStyle(false);
+        });
+        input.addEventListener('change', () => pushStyle(true));
+        wrap.append(header, input);
+        return { wrap, input, valEl };
+    };
+
+    const sideSlider = makeSlider('tt_ios_lg_side_margin', '左右外边距', 'sideMargin', 10, 28, 1);
+    const bottomSlider = makeSlider('tt_ios_lg_resting_bottom', '底部静置距底边', 'restingBottom', 10, 44, 1);
+    const radiusSlider = makeSlider('tt_ios_lg_bottom_radius', '底栏最大圆角', 'bottomRadius', 16, 30, 1);
+    body.append(sideSlider.wrap, bottomSlider.wrap, radiusSlider.wrap);
+
+    modeSelect.addEventListener('change', () => {
+        styleState.topBarMode = modeSelect.value;
+        pushStyle(true);
+    });
+
+    const btnRow = document.createElement('div');
+    btnRow.style.cssText = 'display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px;';
+
+    const resetOrderBtn = document.createElement('button');
+    resetOrderBtn.type = 'button';
+    resetOrderBtn.className = 'menu_button';
+    resetOrderBtn.textContent = '恢复原版顶栏顺序';
+    resetOrderBtn.addEventListener('click', () => {
+        safeInvoke('reset_top_bar_order')
+            .catch((error) => console.warn('[TauriTavern] Reset top bar order:', error));
+    });
+
+    const resetStyleBtn = document.createElement('button');
+    resetStyleBtn.type = 'button';
+    resetStyleBtn.className = 'menu_button';
+    resetStyleBtn.textContent = '恢复默认样式';
+    resetStyleBtn.addEventListener('click', () => {
+        Object.assign(styleState, DEFAULT_LIQUID_GLASS_STYLE);
+        modeSelect.value = styleState.topBarMode;
+        sideSlider.input.value = String(styleState.sideMargin);
+        sideSlider.valEl.textContent = `${styleState.sideMargin} pt`;
+        bottomSlider.input.value = String(styleState.restingBottom);
+        bottomSlider.valEl.textContent = `${styleState.restingBottom} pt`;
+        radiusSlider.input.value = String(styleState.bottomRadius);
+        radiusSlider.valEl.textContent = `${styleState.bottomRadius} pt`;
+        pushStyle(true);
+    });
+
+    btnRow.append(resetOrderBtn, resetStyleBtn);
+    body.append(btnRow);
+    panel.append(body);
+    return {
+        panel,
+        apply(saved) {
+            if (!saved || typeof saved !== 'object') return;
+            Object.assign(styleState, saved);
+            modeSelect.value = styleState.topBarMode;
+            sideSlider.input.value = String(styleState.sideMargin);
+            sideSlider.valEl.textContent = `${Number(styleState.sideMargin).toFixed(0)} pt`;
+            bottomSlider.input.value = String(styleState.restingBottom);
+            bottomSlider.valEl.textContent = `${Number(styleState.restingBottom).toFixed(0)} pt`;
+            radiusSlider.input.value = String(styleState.bottomRadius);
+            radiusSlider.valEl.textContent = `${Number(styleState.bottomRadius).toFixed(0)} pt`;
+        },
+    };
+}
+
 function installLiquidGlassSettingsToggle(safeInvoke) {
     if (!safeInvoke) return;
-    safeInvoke('get_liquid_glass_enabled')
-        .then((enabled) => {
+    Promise.all([
+        safeInvoke('get_liquid_glass_enabled'),
+        safeInvoke('get_liquid_glass_style').catch(() => null),
+    ])
+        .then(([enabled, styleConfig]) => {
             if (typeof enabled !== 'boolean') return;
 
             const mountToggle = () => {
@@ -556,19 +733,33 @@ function installLiquidGlassSettingsToggle(safeInvoke) {
 
                 checkbox.addEventListener('change', () => {
                     const next = checkbox.checked;
+                    syncStylePanelVisibility(next);
                     safeInvoke('set_liquid_glass_enabled', { enabled: next }).catch((error) => {
                         console.warn('[TauriTavern] Toggle Liquid Glass:', error);
                         checkbox.checked = !next;
+                        syncStylePanelVisibility(!next);
                     });
                 });
 
                 label.append(checkbox, text);
                 row.append(label);
+
+                const editor = buildStyleEditorPanel(safeInvoke, styleConfig, enabled);
                 if (targetBefore && targetBefore.parentElement === container) {
                     container.insertBefore(row, targetBefore);
+                    container.insertBefore(editor.panel, targetBefore);
                 } else {
+                    container.prepend(editor.panel);
                     container.prepend(row);
                 }
+
+                // Refresh values from native side when the user opens the style editor panel.
+                editor.panel.addEventListener('toggle', () => {
+                    if (!editor.panel.open) return;
+                    safeInvoke('get_liquid_glass_style')
+                        .then((latest) => editor.apply(latest))
+                        .catch(() => {});
+                });
             };
 
             if (document.readyState === 'loading') {
@@ -591,6 +782,7 @@ export function installNativeInputBar(context) {
         if (toggleEl instanceof HTMLInputElement) {
             toggleEl.checked = Boolean(snapshot.drawerBar);
         }
+        syncStylePanelVisibility(Boolean(snapshot.drawerBar));
         if (active) {
             document.documentElement.dataset.ttNativeInput = 'true';
             scheduleSync(true);

@@ -110,3 +110,17 @@ pub struct NativeInputBarState {
     #[serde(default)]
     pub qr_items: Vec<NativeQrItem>,
 }
+
+/// Customizable layout metrics for the native iOS Liquid Glass bars.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiquidGlassStyleConfig {
+    /// One of `"standard"`, `"collapsible"`, or `"all"`.
+    pub top_bar_mode: String,
+    /// Horizontal outer margin in points for top bar and bottom bars.
+    pub side_margin: f64,
+    /// Resting distance (pt) from screen bottom edge to bottom capsule when keyboard is hidden.
+    pub resting_bottom: f64,
+    /// Maximum corner radius (pt) for the bottom input capsule.
+    pub bottom_radius: f64,
+}

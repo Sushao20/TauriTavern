@@ -4,7 +4,7 @@ use std::ptr::NonNull;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::{NSObject, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_core_foundation::{CGRect, CGSize};
 use objc2_foundation::{NSArray, NSObjectProtocol, NSString, NSUserDefaults};
@@ -20,14 +20,20 @@ use objc2_ui_kit::{
     UITextViewDelegate, UIUserInterfaceStyle, UIView, UIVisualEffectView,
 };
 use tauri::WebviewWindow;
-use tt_contracts::window_layout::{NativeInputBarState, NativeQrItem, NativeWandMenuItem};
+use tt_contracts::window_layout::{
+    LiquidGlassStyleConfig, NativeInputBarState, NativeQrItem, NativeWandMenuItem,
+};
 use tt_domain::errors::DomainError;
 
 const WAND_PIN_PREF_KEY: &str = "tt.ios.input_bar.pin_wand";
-const INPUT_SIDE_MARGIN: f64 = 20.0;
+const SIDE_MARGIN_PREF_KEY: &str = "tt.ios.style.side_margin";
+const RESTING_BOTTOM_PREF_KEY: &str = "tt.ios.style.resting_bottom";
+const BOTTOM_RADIUS_PREF_KEY: &str = "tt.ios.style.bottom_radius";
+pub(super) const DEFAULT_SIDE_MARGIN: f64 = 20.0;
+/// iPhone Air/17 series have a 62pt continuous display corner radius; 28pt clears the corner pinch.
+pub(super) const DEFAULT_RESTING_BOTTOM: f64 = 28.0;
+pub(super) const DEFAULT_BOTTOM_RADIUS: f64 = 26.0;
 const INPUT_KEYBOARD_GAP: f64 = 8.0;
-const INPUT_RESTING_BOTTOM: f64 = 20.0;
-const CAPSULE_MAX_RADIUS: f64 = 26.0;
 const ACTION_BTN_SIZE: f64 = 42.0;
 const SYMBOL_POINT_SIZE: f64 = 19.5;
 const SINGLE_TEXT_HEIGHT: f64 = 36.0;
@@ -35,8 +41,53 @@ const MAX_TEXT_HEIGHT: f64 = 128.0;
 const QR_ROW_HEIGHT: f64 = 38.0;
 const QR_PILL_HEIGHT: f64 = 34.0;
 const QR_ROW_GAP: f64 = 8.0;
-const QR_SIDE_INSET: f64 = 20.0;
 const QR_SYMBOL_POINT_SIZE: f64 = 12.5;
+
+fn load_f64_pref(key: &str, default: f64, min: f64, max: f64) -> f64 {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let ns_key = NSString::from_str(key);
+    if let Some(raw) = defaults.stringForKey(&ns_key) {
+        if let Ok(parsed) = raw.to_string().trim().parse::<f64>() {
+            if parsed.is_finite() {
+                return parsed.clamp(min, max);
+            }
+        }
+    }
+    default
+}
+
+fn save_f64_pref(key: &str, value: f64) {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let ns_key = NSString::from_str(key);
+    let formatted = format!("{value:.1}");
+    let ns_val = NSString::from_str(&formatted);
+    let obj: &AnyObject = unsafe { &*((&*ns_val as *const NSString).cast::<AnyObject>()) };
+    unsafe {
+        defaults.setObject_forKey(Some(obj), &ns_key);
+    }
+}
+
+pub(super) fn load_side_margin() -> f64 {
+    load_f64_pref(SIDE_MARGIN_PREF_KEY, DEFAULT_SIDE_MARGIN, 10.0, 28.0)
+}
+
+pub(super) fn load_resting_bottom() -> f64 {
+    load_f64_pref(RESTING_BOTTOM_PREF_KEY, DEFAULT_RESTING_BOTTOM, 10.0, 44.0)
+}
+
+pub(super) fn load_bottom_radius() -> f64 {
+    load_f64_pref(BOTTOM_RADIUS_PREF_KEY, DEFAULT_BOTTOM_RADIUS, 16.0, 30.0)
+}
+
+pub(super) fn save_style_metrics(side_margin: f64, resting_bottom: f64, bottom_radius: f64) -> (f64, f64, f64) {
+    let side = side_margin.clamp(10.0, 28.0);
+    let bottom = resting_bottom.clamp(10.0, 44.0);
+    let radius = bottom_radius.clamp(16.0, 30.0);
+    save_f64_pref(SIDE_MARGIN_PREF_KEY, side);
+    save_f64_pref(RESTING_BOTTOM_PREF_KEY, bottom);
+    save_f64_pref(BOTTOM_RADIUS_PREF_KEY, radius);
+    (side, bottom, radius)
+}
 
 fn load_wand_pinned() -> bool {
     let defaults = NSUserDefaults::standardUserDefaults();
@@ -113,6 +164,10 @@ enum ActionButtonVisual {
 pub(super) struct NativeInputBar {
     root_view: Retained<UIView>,
     input_box: Retained<UIView>,
+    capsule: Retained<UIVisualEffectView>,
+    input_leading_constraint: Retained<NSLayoutConstraint>,
+    input_trailing_constraint: Retained<NSLayoutConstraint>,
+    resting_bottom: f64,
     qr_scroll_view: Retained<UIScrollView>,
     qr_stack: Retained<UIStackView>,
     qr_height_constraint: Retained<NSLayoutConstraint>,
@@ -179,11 +234,15 @@ impl NativeInputBar {
         qr_scroll_view.setAlwaysBounceHorizontal(true);
         qr_scroll_view.setDelaysContentTouches(false);
         qr_scroll_view.setCanCancelContentTouches(true);
+        let side_margin = load_side_margin();
+        let resting_bottom = load_resting_bottom();
+        let bottom_radius = load_bottom_radius();
+
         qr_scroll_view.setContentInset(UIEdgeInsets {
             top: 0.0,
-            left: QR_SIDE_INSET,
+            left: side_margin,
             bottom: 0.0,
-            right: QR_SIDE_INSET,
+            right: side_margin,
         });
         qr_scroll_view.setHidden(true);
         root_view.addSubview(&qr_scroll_view);
@@ -208,6 +267,13 @@ impl NativeInputBar {
         let qr_gap_constraint = input_box
             .topAnchor()
             .constraintEqualToAnchor_constant(&qr_scroll_view.bottomAnchor(), 0.0);
+
+        let input_leading_constraint = input_box
+            .leadingAnchor()
+            .constraintEqualToAnchor_constant(&root_view.leadingAnchor(), side_margin);
+        let input_trailing_constraint = input_box
+            .trailingAnchor()
+            .constraintEqualToAnchor_constant(&root_view.trailingAnchor(), -side_margin);
 
         NSLayoutConstraint::activateConstraints(
             &NSArray::from_retained_slice(&[
@@ -237,12 +303,8 @@ impl NativeInputBar {
                     .heightAnchor()
                     .constraintEqualToAnchor(&qr_frame_guide.heightAnchor()),
                 qr_gap_constraint.clone(),
-                input_box
-                    .leadingAnchor()
-                    .constraintEqualToAnchor_constant(&root_view.leadingAnchor(), INPUT_SIDE_MARGIN),
-                input_box
-                    .trailingAnchor()
-                    .constraintEqualToAnchor_constant(&root_view.trailingAnchor(), -INPUT_SIDE_MARGIN),
+                input_leading_constraint.clone(),
+                input_trailing_constraint.clone(),
                 input_box
                     .bottomAnchor()
                     .constraintEqualToAnchor(&root_view.bottomAnchor()),
@@ -256,7 +318,7 @@ impl NativeInputBar {
         let capsule =
             UIVisualEffectView::initWithEffect(UIVisualEffectView::alloc(mtm), Some(&glass));
         capsule.setCornerConfiguration(&UICornerConfiguration::capsuleConfigurationWithMaximumRadius(
-            CAPSULE_MAX_RADIUS,
+            bottom_radius,
         ));
         capsule.setTranslatesAutoresizingMaskIntoConstraints(false);
         capsule.setUserInteractionEnabled(false);
@@ -493,6 +555,10 @@ impl NativeInputBar {
         let bar = Self {
             root_view,
             input_box,
+            capsule,
+            input_leading_constraint,
+            input_trailing_constraint,
+            resting_bottom,
             qr_scroll_view,
             qr_stack,
             qr_height_constraint,
@@ -532,10 +598,41 @@ impl NativeInputBar {
         let target = if keyboard_open {
             -INPUT_KEYBOARD_GAP
         } else {
-            (safe_bottom - INPUT_RESTING_BOTTOM).max(-INPUT_KEYBOARD_GAP)
+            (safe_bottom - self.resting_bottom).max(-INPUT_KEYBOARD_GAP)
         };
         if (self.bottom_constraint.constant() - target).abs() > 0.5 {
             self.bottom_constraint.setConstant(target);
+        }
+    }
+
+    pub fn apply_style_config(&mut self, style: &LiquidGlassStyleConfig, host: &UIView) {
+        let side = style.side_margin.clamp(10.0, 28.0);
+        let bottom = style.resting_bottom.clamp(10.0, 44.0);
+        let radius = style.bottom_radius.clamp(16.0, 30.0);
+        self.resting_bottom = bottom;
+        self.input_leading_constraint.setConstant(side);
+        self.input_trailing_constraint.setConstant(-side);
+        self.qr_scroll_view.setContentInset(UIEdgeInsets {
+            top: 0.0,
+            left: side,
+            bottom: 0.0,
+            right: side,
+        });
+        self.capsule.setCornerConfiguration(
+            &UICornerConfiguration::capsuleConfigurationWithMaximumRadius(radius),
+        );
+        self.update_bottom_inset(host);
+        self.root_view.setNeedsLayout();
+        self.qr_scroll_view.setNeedsLayout();
+    }
+
+    pub fn animate_layout_if_needed(&self) {
+        let mtm = self.root_view.mtm();
+        if let Some(superview) = self.root_view.superview() {
+            let anim = RcBlock::new(move || {
+                superview.layoutIfNeeded();
+            });
+            UIView::animateWithDuration_animations(0.2, &anim, mtm);
         }
     }
 
@@ -684,12 +781,15 @@ impl NativeInputBar {
             self.text_view.setScrollEnabled(false);
         }
 
+        // Defer layoutIfNeeded() until after RefCell::borrow_mut() on `input_bar` is released;
+        // synchronous superview.layoutIfNeeded() re-enters WindowHost::layoutSubviews and panics.
+        self.root_view.setNeedsLayout();
         if let Some(superview) = self.root_view.superview() {
-            let anim = RcBlock::new(move || {
-                superview.layoutIfNeeded();
-            });
-            UIView::animateWithDuration_animations(0.2, &anim, mtm);
+            superview.setNeedsLayout();
         }
+        DispatchQueue::main().exec_async(|| {
+            super::ios_window_layout::animate_input_bar_layout();
+        });
     }
 
     fn refresh_action_button(&mut self) {

@@ -3,7 +3,8 @@ use tauri::AppHandle;
 #[cfg(mobile)]
 use tauri::Manager;
 use tt_contracts::window_layout::{
-    DrawerBarItem, NativeInputBarState, WindowBackdropRequest, WindowSnapshot,
+    DrawerBarItem, LiquidGlassStyleConfig, NativeInputBarState, WindowBackdropRequest,
+    WindowSnapshot,
 };
 use tt_domain::errors::DomainError;
 
@@ -78,6 +79,41 @@ pub async fn set_liquid_glass_enabled(app: &AppHandle, enabled: bool) -> Result<
     {
         let _ = (app, enabled);
         Ok(false)
+    }
+}
+
+pub async fn get_liquid_glass_style(
+    app: &AppHandle,
+) -> Result<Option<LiquidGlassStyleConfig>, DomainError> {
+    #[cfg(target_os = "ios")]
+    return native::get_liquid_glass_style(app).await;
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
+pub async fn set_liquid_glass_style(
+    app: &AppHandle,
+    style: LiquidGlassStyleConfig,
+) -> Result<Option<LiquidGlassStyleConfig>, DomainError> {
+    #[cfg(target_os = "ios")]
+    return native::set_liquid_glass_style(app, style).await;
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (app, style);
+        Ok(None)
+    }
+}
+
+pub async fn reset_top_bar_order(app: &AppHandle) -> Result<(), DomainError> {
+    #[cfg(target_os = "ios")]
+    return native::reset_top_bar_order(app).await;
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(())
     }
 }
 

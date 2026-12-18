@@ -17,11 +17,11 @@ use objc2_ui_kit::{
 use tauri::{AppHandle, WebviewWindow};
 use tt_adapter_media::window_backdrop::{BackdropStrip, StripEdge};
 use tt_contracts::window_layout::{
-    DrawerBar, DrawerBarEdge, DrawerBarItem, NativeInputBarState, WindowBackdropRequest,
-    WindowInsets, WindowSnapshot,
+    DrawerBar, DrawerBarEdge, DrawerBarItem, LiquidGlassStyleConfig, NativeInputBarState,
+    WindowBackdropRequest, WindowInsets, WindowSnapshot,
 };
 
-use super::ios_drawer_bar::{BarItem, NativeDrawerBar, SystemBar, resolve_items};
+use super::ios_drawer_bar::{BarItem, NativeDrawerBar, SystemBar, TopBarMode, resolve_items};
 use super::ios_input_bar::NativeInputBar;
 use super::window_layout::WallpaperRenderTarget;
 use tt_domain::errors::DomainError;
@@ -65,11 +65,15 @@ define_class!(
         fn layout_subviews(&self) {
             unsafe { let _: () = msg_send![super(self), layoutSubviews]; }
             self.publish_window();
-            if let Some(bar) = self.ivars().drawer_bar.borrow().as_ref() {
-                bar.layout_selection_pill();
+            if let Ok(bar_ref) = self.ivars().drawer_bar.try_borrow() {
+                if let Some(bar) = bar_ref.as_ref() {
+                    bar.layout_selection_pill();
+                }
             }
-            if let Some(input) = self.ivars().input_bar.borrow().as_ref() {
-                input.update_bottom_inset(self);
+            if let Ok(input_ref) = self.ivars().input_bar.try_borrow() {
+                if let Some(input) = input_ref.as_ref() {
+                    input.update_bottom_inset(self);
+                }
             }
             self.update_edge_to_edge_insets();
         }
@@ -667,6 +671,18 @@ pub(super) fn on_native_input_text_changed() {
     });
 }
 
+pub(super) fn animate_input_bar_layout() {
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            if let Ok(input_ref) = host.ivars().input_bar.try_borrow() {
+                if let Some(input) = input_ref.as_ref() {
+                    input.animate_layout_if_needed();
+                }
+            }
+        }
+    });
+}
+
 pub(super) fn on_native_input_primary_action() {
     MAIN_HOST.with(|slot| {
         if let Some(host) = slot.borrow().as_ref() {
@@ -689,6 +705,16 @@ pub(super) fn toggle_wand_pinned() {
 
 pub(super) fn toggle_pinned_drawer_id(id: String) {
     super::ios_drawer_bar::toggle_pinned_id(&id);
+    refresh_drawer_bar_after_pin_change();
+}
+
+pub(super) fn move_pinned_drawer_id(id: String, delta: isize) {
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            let items = host.ivars().drawer_bar_items.borrow();
+            super::ios_drawer_bar::move_pinned_id(&items, &id, delta);
+        }
+    });
     refresh_drawer_bar_after_pin_change();
 }
 
@@ -728,17 +754,87 @@ pub(super) fn toggle_top_bar_expanded() {
     });
 }
 
-pub(super) fn toggle_top_bar_collapsible_mode() {
-    let next = !super::ios_drawer_bar::is_collapsible_mode();
-    super::ios_drawer_bar::set_collapsible_mode(next);
+pub(super) fn set_top_bar_mode(mode: TopBarMode) {
+    super::ios_drawer_bar::set_top_bar_mode(mode);
     MAIN_HOST.with(|slot| {
         if let Some(host) = slot.borrow().as_ref() {
             let items = host.ivars().drawer_bar_items.borrow();
             if let Some(bar) = host.ivars().drawer_bar.borrow_mut().as_mut() {
-                bar.set_collapsible_mode(next, &items);
+                bar.set_mode(mode, &items);
             }
         }
     });
+}
+
+fn current_style_config() -> LiquidGlassStyleConfig {
+    LiquidGlassStyleConfig {
+        top_bar_mode: super::ios_drawer_bar::get_top_bar_mode().as_str().to_owned(),
+        side_margin: super::ios_input_bar::load_side_margin(),
+        resting_bottom: super::ios_input_bar::load_resting_bottom(),
+        bottom_radius: super::ios_input_bar::load_bottom_radius(),
+    }
+}
+
+pub(super) async fn get_liquid_glass_style(
+    app: &AppHandle,
+) -> Result<Option<LiquidGlassStyleConfig>, DomainError> {
+    with_host(app, |_host| {
+        Ok(super::ios_drawer_bar::is_liquid_glass_supported().then(current_style_config))
+    })
+    .await
+}
+
+pub(super) async fn set_liquid_glass_style(
+    app: &AppHandle,
+    style: LiquidGlassStyleConfig,
+) -> Result<Option<LiquidGlassStyleConfig>, DomainError> {
+    with_host(app, move |host| {
+        if !super::ios_drawer_bar::is_liquid_glass_supported() {
+            return Ok(None);
+        }
+        let mode = TopBarMode::from_str(&style.top_bar_mode);
+        let (side_margin, resting_bottom, bottom_radius) =
+            super::ios_input_bar::save_style_metrics(
+                style.side_margin,
+                style.resting_bottom,
+                style.bottom_radius,
+            );
+        let normalized = LiquidGlassStyleConfig {
+            top_bar_mode: mode.as_str().to_owned(),
+            side_margin,
+            resting_bottom,
+            bottom_radius,
+        };
+        let mode_changed = super::ios_drawer_bar::get_top_bar_mode() != mode;
+        super::ios_drawer_bar::set_top_bar_mode(mode);
+        {
+            let items = host.ivars().drawer_bar_items.borrow();
+            if let Some(bar) = host.ivars().drawer_bar.borrow_mut().as_mut() {
+                if mode_changed {
+                    bar.set_mode(mode, &items);
+                }
+                bar.set_side_margin(side_margin);
+            }
+        }
+        if let Some(input) = host.ivars().input_bar.borrow_mut().as_mut() {
+            input.apply_style_config(&normalized, host);
+        }
+        host.setNeedsLayout();
+        Ok(Some(normalized))
+    })
+    .await
+}
+
+pub(super) async fn reset_top_bar_order(app: &AppHandle) -> Result<(), DomainError> {
+    with_host(app, |_host| {
+        super::ios_drawer_bar::reset_pinned_ids();
+        Ok(())
+    })
+    .await?;
+    DispatchQueue::main().exec_async(|| {
+        refresh_drawer_bar_after_pin_change();
+    });
+    Ok(())
 }
 
 pub(super) fn layout_top_bar_selection_pill() {

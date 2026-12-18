@@ -4,7 +4,8 @@ use crate::{
 };
 use tauri::AppHandle;
 use tt_contracts::window_layout::{
-    DrawerBarItem, NativeInputBarState, WindowBackdropRequest, WindowSnapshot,
+    DrawerBarItem, LiquidGlassStyleConfig, NativeInputBarState, WindowBackdropRequest,
+    WindowSnapshot,
 };
 
 #[tauri::command]
@@ -45,6 +46,32 @@ pub async fn set_liquid_glass_enabled(
     enabled: bool,
 ) -> Result<bool, CommandError> {
     window_layout::set_liquid_glass_enabled(&app, enabled)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_liquid_glass_style(
+    app: AppHandle,
+) -> Result<Option<LiquidGlassStyleConfig>, CommandError> {
+    window_layout::get_liquid_glass_style(&app)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn set_liquid_glass_style(
+    app: AppHandle,
+    style: LiquidGlassStyleConfig,
+) -> Result<Option<LiquidGlassStyleConfig>, CommandError> {
+    window_layout::set_liquid_glass_style(&app, style)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn reset_top_bar_order(app: AppHandle) -> Result<(), CommandError> {
+    window_layout::reset_top_bar_order(&app)
         .await
         .map_err(Into::into)
 }

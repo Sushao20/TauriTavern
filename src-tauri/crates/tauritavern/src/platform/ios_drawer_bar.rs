@@ -37,7 +37,6 @@ const BUTTON_LENGTH: f64 = 44.0;
 const CAPSULE_PADDING: f64 = 6.0;
 const FLOATING_BAR_HEIGHT: f64 = 52.0;
 const FLOATING_TOP_GAP: f64 = 6.0;
-const FLOATING_SIDE_MARGIN: f64 = 20.0;
 const ISLAND_SPACING: f64 = 10.0;
 const SYMBOL_POINT_SIZE: f64 = 18.5;
 const DOT_POINT_SIZE: f64 = 7.0;
@@ -50,33 +49,78 @@ const COLLAPSIBLE_MAX_PINNED_BUTTONS: usize = MAX_PINNED_BUTTONS - 1;
 const COLLAPSE_BTN_WIDTH: f64 = 40.0;
 const COMPACT_SLOT_WIDTH: f64 = 44.0;
 const CUSTOMIZE_MENU_ID: &str = "tt.ios.drawer_bar.customize";
+const ORDER_MENU_ID: &str = "tt.ios.drawer_bar.order";
+const ORDER_MENU_ITEM_PREFIX: &str = "tt.ios.drawer_bar.order.item:";
 const PINNED_IDS_PREF_KEY: &str = "tt.ios.drawer_bar.pinned_ids";
+const TOP_BAR_MODE_PREF_KEY: &str = "tt.ios.drawer_bar.mode";
 const COLLAPSIBLE_MODE_PREF_KEY: &str = "tt.ios.drawer_bar.collapsible_mode";
 const LIQUID_GLASS_DISABLED_PREF_KEY: &str = "tt.ios.liquid_glass.disabled";
+/// Matches stock SillyTavern left-to-right top bar order (`src/index.html`).
 const DEFAULT_PINNED_IDS: [&str; 6] = [
     "ai-config-button",
     "sys-settings-button",
     "WI-SP-button",
-    "rightNavHolder",
-    "extensions-settings-button",
     "user-settings-button",
+    "extensions-settings-button",
+    "rightNavHolder",
 ];
 
-pub(super) fn is_collapsible_mode() -> bool {
-    let defaults = NSUserDefaults::standardUserDefaults();
-    defaults.boolForKey(&NSString::from_str(COLLAPSIBLE_MODE_PREF_KEY))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TopBarMode {
+    Standard,
+    Collapsible,
+    AllExpanded,
 }
 
-pub(super) fn set_collapsible_mode(enabled: bool) {
+impl TopBarMode {
+    pub(super) fn from_str(raw: &str) -> Self {
+        match raw.trim() {
+            "collapsible" => Self::Collapsible,
+            "all" | "all_expanded" => Self::AllExpanded,
+            _ => Self::Standard,
+        }
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Collapsible => "collapsible",
+            Self::AllExpanded => "all",
+        }
+    }
+}
+
+pub(super) fn get_top_bar_mode() -> TopBarMode {
     let defaults = NSUserDefaults::standardUserDefaults();
-    defaults.setBool_forKey(enabled, &NSString::from_str(COLLAPSIBLE_MODE_PREF_KEY));
+    let mode_key = NSString::from_str(TOP_BAR_MODE_PREF_KEY);
+    if let Some(raw) = defaults.stringForKey(&mode_key) {
+        return TopBarMode::from_str(&raw.to_string());
+    }
+    if defaults.boolForKey(&NSString::from_str(COLLAPSIBLE_MODE_PREF_KEY)) {
+        TopBarMode::Collapsible
+    } else {
+        TopBarMode::Standard
+    }
+}
+
+pub(super) fn set_top_bar_mode(mode: TopBarMode) {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let mode_key = NSString::from_str(TOP_BAR_MODE_PREF_KEY);
+    let ns_val = NSString::from_str(mode.as_str());
+    let obj: &AnyObject = unsafe { &*((&*ns_val as *const NSString).cast::<AnyObject>()) };
+    unsafe {
+        defaults.setObject_forKey(Some(obj), &mode_key);
+    }
+    defaults.setBool_forKey(
+        mode == TopBarMode::Collapsible,
+        &NSString::from_str(COLLAPSIBLE_MODE_PREF_KEY),
+    );
 }
 
 fn effective_max_pinned() -> usize {
-    if is_collapsible_mode() {
-        COLLAPSIBLE_MAX_PINNED_BUTTONS
-    } else {
-        MAX_PINNED_BUTTONS
+    match get_top_bar_mode() {
+        TopBarMode::Collapsible => COLLAPSIBLE_MAX_PINNED_BUTTONS,
+        TopBarMode::Standard | TopBarMode::AllExpanded => MAX_PINNED_BUTTONS,
     }
 }
 
@@ -453,13 +497,59 @@ pub(super) fn toggle_pinned_id(id: &str) {
     }
 }
 
+pub(super) fn move_pinned_id(items: &[BarItem], id: &str, delta: isize) {
+    let (pinned, _) = partition_items(items);
+    let mut ids: Vec<String> = pinned.iter().map(|entry| entry.item.id.clone()).collect();
+    let Some(pos) = ids.iter().position(|existing| existing == id) else {
+        return;
+    };
+    let target = if delta <= -100 {
+        0
+    } else {
+        (pos as isize + delta).clamp(0, ids.len().saturating_sub(1) as isize) as usize
+    };
+    if target == pos {
+        return;
+    }
+    let moved = ids.remove(pos);
+    ids.insert(target, moved);
+    save_pinned_ids(&ids);
+}
+
 pub(super) fn reset_pinned_ids() {
     let defaults = NSUserDefaults::standardUserDefaults();
     let key = NSString::from_str(PINNED_IDS_PREF_KEY);
     defaults.removeObjectForKey(&key);
 }
 
+fn has_saved_pinned_ids() -> bool {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str(PINNED_IDS_PREF_KEY);
+    defaults.stringForKey(&key).is_some()
+}
+
 fn partition_items<'a>(items: &'a [BarItem]) -> (Vec<&'a BarItem>, Vec<&'a BarItem>) {
+    if get_top_bar_mode() == TopBarMode::AllExpanded {
+        if !has_saved_pinned_ids() {
+            return (items.iter().collect(), Vec::new());
+        }
+        let ordered_ids = load_pinned_ids();
+        let mut all_ordered = Vec::with_capacity(items.len());
+        let mut seen = HashSet::new();
+        for id in &ordered_ids {
+            if let Some(item) = items.iter().find(|entry| &entry.item.id == id) {
+                all_ordered.push(item);
+                seen.insert(item.item.id.as_str());
+            }
+        }
+        for item in items {
+            if !seen.contains(item.item.id.as_str()) {
+                all_ordered.push(item);
+            }
+        }
+        return (all_ordered, Vec::new());
+    }
+
     let pinned_ids = load_pinned_ids();
     let max_pinned = effective_max_pinned();
     let mut pinned = Vec::new();
@@ -567,6 +657,7 @@ define_class!(
         fn point_inside(&self, point: CGPoint, event: Option<&AnyObject>) -> bool {
             let content = self.contentView();
             let subviews = content.subviews();
+            let mut hit = false;
             for i in 0..subviews.count() {
                 let sub = subviews.objectAtIndex(i);
                 if sub.isHidden() || sub.alpha() <= 0.01 {
@@ -576,10 +667,11 @@ define_class!(
                 let inside: bool =
                     unsafe { msg_send![&*sub, pointInside: local, withEvent: event] };
                 if inside {
-                    return true;
+                    hit = true;
+                    break;
                 }
             }
-            false
+            hit
         }
     }
 );
@@ -598,13 +690,18 @@ pub(super) struct NativeDrawerBar {
     bar: SystemBar,
     host: Retained<UIView>,
     root: Retained<UIVisualEffectView>,
+    root_leading_constraint: Option<Retained<NSLayoutConstraint>>,
+    root_trailing_constraint: Option<Retained<NSLayoutConstraint>>,
+    more_capsule: Option<Retained<UIVisualEffectView>>,
     primary_content: Option<Retained<UIView>>,
     selection_pill: Option<Retained<UIView>>,
     collapse_toggle_button: Option<Retained<UIButton>>,
+    primary_less_than_more_constraint: Option<Retained<NSLayoutConstraint>>,
     primary_full_width_constraint: Option<Retained<NSLayoutConstraint>>,
+    primary_all_width_constraint: Option<Retained<NSLayoutConstraint>>,
     primary_compact_width_constraint: Option<Retained<NSLayoutConstraint>>,
     stack_leading_constraint: Option<Retained<NSLayoutConstraint>>,
-    collapsible_mode: bool,
+    mode: TopBarMode,
     collapsible_expanded: bool,
     stack: Retained<UIStackView>,
     more_button: Option<Retained<UIButton>>,
@@ -707,13 +804,18 @@ impl NativeDrawerBar {
             bar,
             host: host.retain(),
             root: capsule,
+            root_leading_constraint: None,
+            root_trailing_constraint: None,
+            more_capsule: None,
             primary_content: None,
             selection_pill: None,
             collapse_toggle_button: None,
+            primary_less_than_more_constraint: None,
             primary_full_width_constraint: None,
+            primary_all_width_constraint: None,
             primary_compact_width_constraint: None,
             stack_leading_constraint: None,
-            collapsible_mode: false,
+            mode: TopBarMode::Standard,
             collapsible_expanded: false,
             stack,
             more_button: None,
@@ -755,14 +857,20 @@ impl NativeDrawerBar {
         root.addInteraction(ProtocolObject::from_ref(&*large_content_viewer));
         host.addSubview(&root);
 
+        let side_margin = super::ios_input_bar::load_side_margin();
+        let root_leading_constraint = root
+            .leadingAnchor()
+            .constraintEqualToAnchor_constant(&safe.leadingAnchor(), side_margin);
+        let root_trailing_constraint = root
+            .trailingAnchor()
+            .constraintEqualToAnchor_constant(&safe.trailingAnchor(), -side_margin);
+
         NSLayoutConstraint::activateConstraints(
             &NSArray::from_retained_slice(&[
                 root.topAnchor()
                     .constraintEqualToAnchor_constant(&safe.topAnchor(), FLOATING_TOP_GAP),
-                root.leadingAnchor()
-                    .constraintEqualToAnchor_constant(&safe.leadingAnchor(), FLOATING_SIDE_MARGIN),
-                root.trailingAnchor()
-                    .constraintEqualToAnchor_constant(&safe.trailingAnchor(), -FLOATING_SIDE_MARGIN),
+                root_leading_constraint.clone(),
+                root_trailing_constraint.clone(),
                 root.heightAnchor()
                     .constraintEqualToConstant(FLOATING_BAR_HEIGHT),
             ]),
@@ -771,7 +879,7 @@ impl NativeDrawerBar {
 
         let root_content = root.contentView();
 
-        // Left primary Liquid Glass capsule (expands full width in normal mode, or strictly by circular slot width in collapsible mode).
+        // Left primary Liquid Glass capsule (expands full width in standard/all mode, or strictly by circular slot width in collapsible mode).
         let primary_glass = UIGlassEffect::effectWithStyle(UIGlassEffectStyle::Regular, mtm);
         primary_glass.setInteractive(true);
         let primary_capsule = UIVisualEffectView::initWithEffect(
@@ -781,7 +889,7 @@ impl NativeDrawerBar {
         primary_capsule.setCornerConfiguration(&UICornerConfiguration::capsuleConfiguration());
         primary_capsule.setTranslatesAutoresizingMaskIntoConstraints(false);
 
-        let collapsible_mode = is_collapsible_mode();
+        let mode = get_top_bar_mode();
         let haptics = UISelectionFeedbackGenerator::feedbackGeneratorForView(&primary_capsule);
 
         let stack = UIStackView::initWithArrangedSubviews(UIStackView::alloc(mtm), &NSArray::new());
@@ -791,8 +899,9 @@ impl NativeDrawerBar {
 
         let press_target = TopBarPressTarget::new(mtm);
         let press = UILongPressGestureRecognizer::new(mtm);
-        press.setMinimumPressDuration(0.0);
-        press.setAllowableMovement(10_000.0);
+        // Only pull out the floating Liquid Glass slider on long-press; short taps fire UIAction directly.
+        press.setMinimumPressDuration(0.18);
+        press.setAllowableMovement(24.0);
         press.setCancelsTouchesInView(true);
         unsafe {
             press.addTarget_action(&press_target, sel!(handleTopBarPress:));
@@ -828,7 +937,7 @@ impl NativeDrawerBar {
         primary_content.addSubview(&collapse_toggle_button);
         primary_content.addSubview(&stack);
 
-        let initial_leading = if collapsible_mode {
+        let initial_leading = if mode == TopBarMode::Collapsible {
             CAPSULE_PADDING + COLLAPSE_BTN_WIDTH
         } else {
             CAPSULE_PADDING
@@ -928,9 +1037,18 @@ impl NativeDrawerBar {
         root_content.addSubview(&primary_capsule);
         root_content.addSubview(&more_capsule);
 
+        let primary_less_than_more_constraint = primary_capsule
+            .trailingAnchor()
+            .constraintLessThanOrEqualToAnchor_constant(
+                &more_capsule.leadingAnchor(),
+                -ISLAND_SPACING,
+            );
         let primary_full_width_constraint = primary_capsule
             .trailingAnchor()
             .constraintEqualToAnchor_constant(&more_capsule.leadingAnchor(), -ISLAND_SPACING);
+        let primary_all_width_constraint = primary_capsule
+            .trailingAnchor()
+            .constraintEqualToAnchor(&root_content.trailingAnchor());
         let primary_compact_width_constraint = primary_capsule
             .widthAnchor()
             .constraintEqualToConstant(FLOATING_BAR_HEIGHT);
@@ -956,12 +1074,7 @@ impl NativeDrawerBar {
                 primary_capsule
                     .bottomAnchor()
                     .constraintEqualToAnchor(&root_content.bottomAnchor()),
-                primary_capsule
-                    .trailingAnchor()
-                    .constraintLessThanOrEqualToAnchor_constant(
-                        &more_capsule.leadingAnchor(),
-                        -ISLAND_SPACING,
-                    ),
+                primary_less_than_more_constraint.clone(),
             ]),
             mtm,
         );
@@ -981,13 +1094,18 @@ impl NativeDrawerBar {
             bar,
             host: host.retain(),
             root,
+            root_leading_constraint: Some(root_leading_constraint),
+            root_trailing_constraint: Some(root_trailing_constraint),
+            more_capsule: Some(more_capsule),
             primary_content: Some(primary_content),
             selection_pill: Some(selection_pill),
             collapse_toggle_button: Some(collapse_toggle_button),
+            primary_less_than_more_constraint: Some(primary_less_than_more_constraint),
             primary_full_width_constraint: Some(primary_full_width_constraint),
+            primary_all_width_constraint: Some(primary_all_width_constraint),
             primary_compact_width_constraint: Some(primary_compact_width_constraint),
             stack_leading_constraint: Some(stack_leading_constraint),
-            collapsible_mode,
+            mode,
             collapsible_expanded: false,
             stack,
             more_button: Some(more_button),
@@ -1009,7 +1127,7 @@ impl NativeDrawerBar {
             overlay_hidden: false,
             window,
         };
-        drawer_bar.apply_collapsible_layout(false, mtm);
+        drawer_bar.apply_mode_layout(false, mtm);
         drawer_bar.update_visibility();
         drawer_bar
     }
@@ -1031,8 +1149,22 @@ impl NativeDrawerBar {
         self.update_visibility();
     }
 
+    pub fn set_side_margin(&self, margin: f64) {
+        if !self.bar.floating {
+            return;
+        }
+        if let Some(leading) = self.root_leading_constraint.as_ref() {
+            leading.setConstant(margin);
+        }
+        if let Some(trailing) = self.root_trailing_constraint.as_ref() {
+            trailing.setConstant(-margin);
+        }
+        self.root.setNeedsLayout();
+        self.layout_selection_pill();
+    }
+
     pub fn toggle_collapsible_expanded(&mut self) {
-        if !self.bar.floating || !self.collapsible_mode {
+        if !self.bar.floating || self.mode != TopBarMode::Collapsible {
             return;
         }
         self.collapsible_expanded = !self.collapsible_expanded;
@@ -1040,20 +1172,20 @@ impl NativeDrawerBar {
             haptics.selectionChanged();
         }
         let mtm = self.root.mtm();
-        self.apply_collapsible_layout(true, mtm);
+        self.apply_mode_layout(true, mtm);
     }
 
-    pub fn set_collapsible_mode(&mut self, enabled: bool, items: &[BarItem]) {
+    pub fn set_mode(&mut self, mode: TopBarMode, items: &[BarItem]) {
         if !self.bar.floating {
             return;
         }
-        self.collapsible_mode = enabled;
-        if enabled {
+        self.mode = mode;
+        if mode == TopBarMode::Collapsible {
             self.collapsible_expanded = false;
         }
         self.set_items(items);
         let mtm = self.root.mtm();
-        self.apply_collapsible_layout(true, mtm);
+        self.apply_mode_layout(true, mtm);
     }
 
     fn update_collapse_toggle_appearance(&self, mtm: MainThreadMarker) {
@@ -1095,19 +1227,23 @@ impl NativeDrawerBar {
         toggle_btn.setConfiguration(Some(&config));
     }
 
-    fn apply_collapsible_layout(&self, animated: bool, mtm: MainThreadMarker) {
+    fn apply_mode_layout(&self, animated: bool, mtm: MainThreadMarker) {
         if !self.bar.floating {
             return;
         }
         let (
             Some(toggle_btn),
+            Some(less_than_more_c),
             Some(full_c),
+            Some(all_c),
             Some(compact_c),
             Some(stack_leading_c),
             Some(selection_pill),
         ) = (
             self.collapse_toggle_button.as_ref(),
+            self.primary_less_than_more_constraint.as_ref(),
             self.primary_full_width_constraint.as_ref(),
+            self.primary_all_width_constraint.as_ref(),
             self.primary_compact_width_constraint.as_ref(),
             self.stack_leading_constraint.as_ref(),
             self.selection_pill.as_ref(),
@@ -1116,26 +1252,45 @@ impl NativeDrawerBar {
             return;
         };
 
-        let show_buttons = !self.collapsible_mode || self.collapsible_expanded;
-        toggle_btn.setHidden(!self.collapsible_mode);
+        let is_collapsible = self.mode == TopBarMode::Collapsible;
+        let is_all = self.mode == TopBarMode::AllExpanded;
+        let show_buttons = !is_collapsible || self.collapsible_expanded;
+        toggle_btn.setHidden(!is_collapsible);
+        if let Some(more_capsule) = self.more_capsule.as_ref() {
+            more_capsule.setHidden(is_all);
+        }
         self.update_collapse_toggle_appearance(mtm);
 
-        if self.collapsible_mode {
-            full_c.setActive(false);
-            stack_leading_c.setConstant(CAPSULE_PADDING + COLLAPSE_BTN_WIDTH);
-            let target_w = if self.collapsible_expanded {
-                CAPSULE_PADDING * 2.0
-                    + COLLAPSE_BTN_WIDTH
-                    + (self.buttons.len() as f64 * COMPACT_SLOT_WIDTH)
-            } else {
-                FLOATING_BAR_HEIGHT
-            };
-            compact_c.setConstant(target_w);
-            compact_c.setActive(true);
-        } else {
-            compact_c.setActive(false);
-            full_c.setActive(true);
-            stack_leading_c.setConstant(CAPSULE_PADDING);
+        match self.mode {
+            TopBarMode::Collapsible => {
+                all_c.setActive(false);
+                full_c.setActive(false);
+                less_than_more_c.setActive(true);
+                stack_leading_c.setConstant(CAPSULE_PADDING + COLLAPSE_BTN_WIDTH);
+                let target_w = if self.collapsible_expanded {
+                    CAPSULE_PADDING * 2.0
+                        + COLLAPSE_BTN_WIDTH
+                        + (self.buttons.len() as f64 * COMPACT_SLOT_WIDTH)
+                } else {
+                    FLOATING_BAR_HEIGHT
+                };
+                compact_c.setConstant(target_w);
+                compact_c.setActive(true);
+            }
+            TopBarMode::AllExpanded => {
+                compact_c.setActive(false);
+                full_c.setActive(false);
+                less_than_more_c.setActive(false);
+                all_c.setActive(true);
+                stack_leading_c.setConstant(CAPSULE_PADDING);
+            }
+            TopBarMode::Standard => {
+                all_c.setActive(false);
+                compact_c.setActive(false);
+                less_than_more_c.setActive(true);
+                full_c.setActive(true);
+                stack_leading_c.setConstant(CAPSULE_PADDING);
+            }
         }
 
         if show_buttons {
@@ -1192,8 +1347,10 @@ impl NativeDrawerBar {
             self.sync_capsule_buttons(pinned.iter().copied(), mtm);
             self.update_more_button(items, &pinned, &menu_items, mtm, true);
             self.more_menu_dirty = false;
-            self.apply_collapsible_layout(false, mtm);
-            if !self.drag_active && (!self.collapsible_mode || self.collapsible_expanded) {
+            self.apply_mode_layout(false, mtm);
+            if !self.drag_active
+                && (self.mode != TopBarMode::Collapsible || self.collapsible_expanded)
+            {
                 self.optimistic_open_index = None;
                 self.sync_selection_pill(true, mtm);
             }
@@ -1203,7 +1360,7 @@ impl NativeDrawerBar {
         self.update_visibility();
     }
 
-    /// Updates pinned buttons and updates the open customize submenu in-place without dismissing it.
+    /// Updates pinned buttons and updates the open customize/order submenu in-place without dismissing it.
     pub fn refresh_after_pin_change(&mut self, items: &[BarItem]) {
         if !self.bar.floating {
             self.set_items(items);
@@ -1214,8 +1371,10 @@ impl NativeDrawerBar {
         self.sync_capsule_buttons(pinned.iter().copied(), mtm);
         self.update_more_button(items, &pinned, &menu_items, mtm, false);
         self.more_menu_dirty = true;
-        self.apply_collapsible_layout(false, mtm);
-        if !self.drag_active && (!self.collapsible_mode || self.collapsible_expanded) {
+        self.apply_mode_layout(false, mtm);
+        if !self.drag_active
+            && (self.mode != TopBarMode::Collapsible || self.collapsible_expanded)
+        {
             self.optimistic_open_index = None;
             self.sync_selection_pill(true, mtm);
         }
@@ -1224,13 +1383,32 @@ impl NativeDrawerBar {
             if let Some(interaction) = more_button.contextMenuInteraction() {
                 let customize_children = build_customize_children(items, &pinned, mtm);
                 let customize_arr = NSArray::from_retained_slice(&customize_children);
+                let order_children = build_order_children(&pinned, mtm);
+                let order_arr = NSArray::from_retained_slice(&order_children);
                 let full_menu = build_more_menu(items, &pinned, &menu_items, &self.window, mtm);
                 let customize_id = CUSTOMIZE_MENU_ID;
+                let order_id = ORDER_MENU_ID;
+                let order_item_prefix = ORDER_MENU_ITEM_PREFIX;
                 let update_block =
                     RcBlock::new(move |visible_ptr: NonNull<UIMenu>| -> NonNull<UIMenu> {
                         let visible: &UIMenu = unsafe { visible_ptr.as_ref() };
-                        let replacement = if visible.identifier().to_string() == customize_id {
+                        let vis_id = visible.identifier().to_string();
+                        let replacement = if vis_id == customize_id {
                             visible.menuByReplacingChildren(&customize_arr)
+                        } else if vis_id == order_id {
+                            visible.menuByReplacingChildren(&order_arr)
+                        } else if vis_id.starts_with(order_item_prefix) {
+                            let mut matched = None;
+                            for i in 0..order_arr.count() {
+                                let elem = order_arr.objectAtIndex(i);
+                                if let Some(submenu) = elem.downcast_ref::<UIMenu>() {
+                                    if submenu.identifier().to_string() == vis_id {
+                                        matched = Some(submenu.retain());
+                                        break;
+                                    }
+                                }
+                            }
+                            matched.unwrap_or_else(|| full_menu.clone())
                         } else {
                             full_menu.clone()
                         };
@@ -1257,7 +1435,7 @@ impl NativeDrawerBar {
         if !self.bar.floating || self.drag_active {
             return;
         }
-        if self.collapsible_mode && !self.collapsible_expanded {
+        if self.mode == TopBarMode::Collapsible && !self.collapsible_expanded {
             if let Some(pill) = self.selection_pill.as_ref() {
                 pill.setAlpha(0.0);
                 pill.setHidden(true);
@@ -1278,10 +1456,18 @@ impl NativeDrawerBar {
             return None;
         }
         let slot_w = stack_bounds.size.width / count as f64;
-        Some(CGRect::new(
-            CGPoint::new(idx as f64 * slot_w, 0.0),
-            CGSize::new(slot_w, stack_bounds.size.height),
-        ))
+        // 5+ icons use a centered true circle; 4 or fewer keep the wider pill silhouette.
+        if count >= 5 {
+            let d = slot_w.min(stack_bounds.size.height);
+            let x = idx as f64 * slot_w + (slot_w - d) * 0.5;
+            let y = (stack_bounds.size.height - d) * 0.5;
+            Some(CGRect::new(CGPoint::new(x, y), CGSize::new(d, d)))
+        } else {
+            Some(CGRect::new(
+                CGPoint::new(idx as f64 * slot_w, 0.0),
+                CGSize::new(slot_w, stack_bounds.size.height),
+            ))
+        }
     }
 
     fn slot_rect_in_primary_content(&self, idx: usize) -> Option<CGRect> {
@@ -1330,7 +1516,7 @@ impl NativeDrawerBar {
         let Some(pill) = self.selection_pill.as_ref() else {
             return;
         };
-        if self.collapsible_mode && !self.collapsible_expanded {
+        if self.mode == TopBarMode::Collapsible && !self.collapsible_expanded {
             pill.setAlpha(0.0);
             pill.setHidden(true);
             return;
@@ -1384,7 +1570,7 @@ impl NativeDrawerBar {
     pub fn handle_press(&mut self, gesture: &UILongPressGestureRecognizer) {
         if !self.bar.floating
             || self.buttons.is_empty()
-            || (self.collapsible_mode && !self.collapsible_expanded)
+            || (self.mode == TopBarMode::Collapsible && !self.collapsible_expanded)
         {
             return;
         }
@@ -1822,6 +2008,173 @@ fn build_customize_children(
     toggle_actions
 }
 
+fn build_order_children(
+    pinned_items: &[&BarItem],
+    mtm: MainThreadMarker,
+) -> Vec<Retained<UIMenuElement>> {
+    let total = pinned_items.len();
+    let mut entries: Vec<Retained<UIMenuElement>> = Vec::with_capacity(total + 1);
+
+    for (pos, bar_item) in pinned_items.iter().enumerate() {
+        let id_left = bar_item.item.id.clone();
+        let left_handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
+            RcBlock::new(move |_action: NonNull<UIAction>| {
+                let id = id_left.clone();
+                DispatchQueue::main().exec_async(move || {
+                    super::ios_window_layout::move_pinned_drawer_id(id, -1);
+                });
+            });
+        let left_icon = system_image("arrow.left").ok();
+        let left_action = unsafe {
+            UIAction::actionWithTitle_image_identifier_handler(
+                &NSString::from_str("向左移"),
+                left_icon.as_deref(),
+                None,
+                RcBlock::as_ptr(&left_handler),
+                mtm,
+            )
+        };
+        if pos == 0 {
+            left_action.setAttributes(UIMenuElementAttributes::Disabled);
+        } else {
+            left_action.setAttributes(UIMenuElementAttributes::KeepsMenuPresented);
+        }
+
+        let id_right = bar_item.item.id.clone();
+        let right_handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
+            RcBlock::new(move |_action: NonNull<UIAction>| {
+                let id = id_right.clone();
+                DispatchQueue::main().exec_async(move || {
+                    super::ios_window_layout::move_pinned_drawer_id(id, 1);
+                });
+            });
+        let right_icon = system_image("arrow.right").ok();
+        let right_action = unsafe {
+            UIAction::actionWithTitle_image_identifier_handler(
+                &NSString::from_str("向右移"),
+                right_icon.as_deref(),
+                None,
+                RcBlock::as_ptr(&right_handler),
+                mtm,
+            )
+        };
+        if pos + 1 >= total {
+            right_action.setAttributes(UIMenuElementAttributes::Disabled);
+        } else {
+            right_action.setAttributes(UIMenuElementAttributes::KeepsMenuPresented);
+        }
+
+        let id_first = bar_item.item.id.clone();
+        let first_handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
+            RcBlock::new(move |_action: NonNull<UIAction>| {
+                let id = id_first.clone();
+                DispatchQueue::main().exec_async(move || {
+                    super::ios_window_layout::move_pinned_drawer_id(id, -999);
+                });
+            });
+        let first_icon = system_image("arrow.left.to.line").ok();
+        let first_action = unsafe {
+            UIAction::actionWithTitle_image_identifier_handler(
+                &NSString::from_str("移到最左"),
+                first_icon.as_deref(),
+                None,
+                RcBlock::as_ptr(&first_handler),
+                mtm,
+            )
+        };
+        if pos == 0 {
+            first_action.setAttributes(UIMenuElementAttributes::Disabled);
+        } else {
+            first_action.setAttributes(UIMenuElementAttributes::KeepsMenuPresented);
+        }
+
+        let title = format!("{}. {}", pos + 1, display_title(&bar_item.item));
+        let item_menu_id = NSString::from_str(&format!("{ORDER_MENU_ITEM_PREFIX}{}", bar_item.item.id));
+        let item_menu = UIMenu::menuWithTitle_image_identifier_options_children(
+            &NSString::from_str(&title),
+            Some(&bar_item.image),
+            Some(&item_menu_id),
+            UIMenuOptions::empty(),
+            &NSArray::from_retained_slice(&[
+                Retained::into_super(left_action),
+                Retained::into_super(right_action),
+                Retained::into_super(first_action),
+            ]),
+            mtm,
+        );
+        entries.push(Retained::into_super(item_menu));
+    }
+
+    let reset_handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
+        RcBlock::new(move |_action: NonNull<UIAction>| {
+            DispatchQueue::main().exec_async(|| {
+                super::ios_window_layout::reset_pinned_drawer_ids();
+            });
+        });
+    let reset_icon = system_image("arrow.counterclockwise").ok();
+    let reset_action = unsafe {
+        UIAction::actionWithTitle_image_identifier_handler(
+            &NSString::from_str("恢复原版顶栏顺序"),
+            reset_icon.as_deref(),
+            None,
+            RcBlock::as_ptr(&reset_handler),
+            mtm,
+        )
+    };
+    reset_action.setAttributes(UIMenuElementAttributes::KeepsMenuPresented);
+    let reset_inline = UIMenu::menuWithTitle_image_identifier_options_children(
+        &NSString::from_str(""),
+        None,
+        None,
+        UIMenuOptions::DisplayInline,
+        &NSArray::from_retained_slice(&[Retained::into_super(reset_action)]),
+        mtm,
+    );
+    entries.push(Retained::into_super(reset_inline));
+    entries
+}
+
+fn build_mode_submenu(mtm: MainThreadMarker) -> Retained<UIMenu> {
+    let current = get_top_bar_mode();
+    let specs = [
+        (TopBarMode::Standard, "标准模式（精简 + 三点）", "rectangle.split.2x1"),
+        (TopBarMode::Collapsible, "左上角收起模式", "sidebar.left"),
+        (TopBarMode::AllExpanded, "原版全展开模式", "square.grid.3x1.below.line.grid.1x2"),
+    ];
+    let mut actions: Vec<Retained<UIMenuElement>> = Vec::with_capacity(specs.len());
+    for (mode, label, icon_name) in specs {
+        let handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
+            RcBlock::new(move |_action: NonNull<UIAction>| {
+                DispatchQueue::main().exec_async(move || {
+                    super::ios_window_layout::set_top_bar_mode(mode);
+                });
+            });
+        let icon = system_image(icon_name).ok();
+        let action = unsafe {
+            UIAction::actionWithTitle_image_identifier_handler(
+                &NSString::from_str(label),
+                icon.as_deref(),
+                None,
+                RcBlock::as_ptr(&handler),
+                mtm,
+            )
+        };
+        if current == mode {
+            action.setState(UIMenuElementState::On);
+        }
+        actions.push(Retained::into_super(action));
+    }
+    let mode_icon = system_image("menubar.rectangle").ok();
+    UIMenu::menuWithTitle_image_identifier_options_children(
+        &NSString::from_str("顶栏模式"),
+        mode_icon.as_deref(),
+        None,
+        UIMenuOptions::empty(),
+        &NSArray::from_retained_slice(&actions),
+        mtm,
+    )
+}
+
 fn build_more_menu(
     all_items: &[BarItem],
     pinned_items: &[&BarItem],
@@ -1876,26 +2229,7 @@ fn build_more_menu(
         top_sections.push(Retained::into_super(section));
     }
 
-    // Submenu: customize which buttons stay pinned + toggle collapsible mode.
-    let collapsible_handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
-        RcBlock::new(move |_action: NonNull<UIAction>| {
-            DispatchQueue::main().exec_async(|| {
-                super::ios_window_layout::toggle_top_bar_collapsible_mode();
-            });
-        });
-    let collapsible_icon = system_image("sidebar.left").ok();
-    let collapsible_action = unsafe {
-        UIAction::actionWithTitle_image_identifier_handler(
-            &NSString::from_str("顶栏收起模式"),
-            collapsible_icon.as_deref(),
-            None,
-            RcBlock::as_ptr(&collapsible_handler),
-            mtm,
-        )
-    };
-    if is_collapsible_mode() {
-        collapsible_action.setState(UIMenuElementState::On);
-    }
+    let mode_submenu = build_mode_submenu(mtm);
 
     let customize_children = build_customize_children(all_items, pinned_items, mtm);
     let customize_icon = system_image("slider.horizontal.2.square.on.square").ok();
@@ -1909,14 +2243,27 @@ fn build_more_menu(
         mtm,
     );
 
+    let order_children = build_order_children(pinned_items, mtm);
+    let order_icon = system_image("arrow.left.arrow.right").ok();
+    let order_id = NSString::from_str(ORDER_MENU_ID);
+    let order_submenu = UIMenu::menuWithTitle_image_identifier_options_children(
+        &NSString::from_str("调整顶栏顺序"),
+        order_icon.as_deref(),
+        Some(&order_id),
+        UIMenuOptions::empty(),
+        &NSArray::from_retained_slice(&order_children),
+        mtm,
+    );
+
     let customize_section = UIMenu::menuWithTitle_image_identifier_options_children(
         &NSString::from_str(""),
         None,
         None,
         UIMenuOptions::DisplayInline,
         &NSArray::from_retained_slice(&[
-            Retained::into_super(collapsible_action),
+            Retained::into_super(mode_submenu),
             Retained::into_super(customize_submenu),
+            Retained::into_super(order_submenu),
         ]),
         mtm,
     );

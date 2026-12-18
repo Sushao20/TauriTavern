@@ -5,6 +5,9 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         super::window_layout_commands::set_input_bar_state,
         super::window_layout_commands::get_liquid_glass_enabled,
         super::window_layout_commands::set_liquid_glass_enabled,
+        super::window_layout_commands::get_liquid_glass_style,
+        super::window_layout_commands::set_liquid_glass_style,
+        super::window_layout_commands::reset_top_bar_order,
         super::window_layout_commands::capture_content_viewport,
         super::window_layout_commands::set_window_backdrop,
         // TriviumDB commands
