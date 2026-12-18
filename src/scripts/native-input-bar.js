@@ -8,6 +8,9 @@ let lastObservedWebText = '';
 let lastPublishedKey = null;
 let wandItemElements = new Map();
 let qrItemElements = new Map();
+const observedShadowRoots = new WeakSet();
+let rootObserver = null;
+let hiddenRecoveryTimer = 0;
 
 const IGNORED_BODY_IDS = new Set([
     'sheld',
@@ -240,11 +243,35 @@ function isOtherInputFocused() {
     return activeEl.matches('textarea, input, [contenteditable="true"]');
 }
 
+function isElementVisiblyBlocking(el) {
+    if (!el.isConnected) return false;
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (Number.parseFloat(style.opacity || '1') <= 0.05) return false;
+    if (style.pointerEvents === 'none') return false;
+    return true;
+}
+
+function observeBodyShadowRoots(observer) {
+    if (!observer || !document.body) return;
+    for (const child of document.body.children) {
+        if (!(child instanceof HTMLElement) || !child.shadowRoot) continue;
+        if (observedShadowRoots.has(child.shadowRoot)) continue;
+        observedShadowRoots.add(child.shadowRoot);
+        observer.observe(child.shadowRoot, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['style', 'class', 'hidden', 'open'],
+        });
+    }
+}
+
 function hasBlockingBottomOverlay() {
     if (document.querySelector(':modal')) return true;
 
     for (const popup of document.querySelectorAll('.popup, .dialogue_popup, .shadow_popup')) {
-        if (popup instanceof HTMLElement && popup.checkVisibility()) {
+        if (popup instanceof HTMLElement && popup.checkVisibility() && isElementVisiblyBlocking(popup)) {
             return true;
         }
     }
@@ -268,7 +295,7 @@ function hasBlockingBottomOverlay() {
             if (child.shadowRoot) {
                 for (const dialog of child.shadowRoot.querySelectorAll('.pop.is-open, [role="dialog"]:not([hidden])')) {
                     if (!(dialog instanceof HTMLElement)) continue;
-                    if (getComputedStyle(dialog).display === 'none') continue;
+                    if (!isElementVisiblyBlocking(dialog)) continue;
                     const rect = dialog.getBoundingClientRect();
                     if (rect.width >= minWidth && rect.height >= minHeight && rect.bottom >= bottomEdge) {
                         return true;
@@ -277,6 +304,8 @@ function hasBlockingBottomOverlay() {
             }
             continue;
         }
+
+        if (!isElementVisiblyBlocking(child)) continue;
 
         const rect = child.getBoundingClientRect();
         if (rect.width >= minWidth && rect.height >= minHeight && rect.bottom >= bottomEdge) {
@@ -304,6 +333,9 @@ function scheduleSync(includeText) {
 
 async function publishState(includeText) {
     if (!invoke || !active) return;
+    if (rootObserver) {
+        observeBodyShadowRoots(rootObserver);
+    }
     const textarea = document.getElementById('send_textarea');
     const currentText = textarea instanceof HTMLTextAreaElement ? textarea.value : '';
     const textChangedExternally = currentText !== lastObservedWebText;
@@ -312,6 +344,19 @@ async function publishState(includeText) {
     }
 
     const qrItems = collectQrItems();
+    const visible = !isAnyDrawerOpen() && !isOtherInputFocused() && !hasBlockingBottomOverlay();
+
+    if (!visible) {
+        if (!hiddenRecoveryTimer) {
+            hiddenRecoveryTimer = setTimeout(() => {
+                hiddenRecoveryTimer = 0;
+                scheduleSync(false);
+            }, 350);
+        }
+    } else if (hiddenRecoveryTimer) {
+        clearTimeout(hiddenRecoveryTimer);
+        hiddenRecoveryTimer = 0;
+    }
 
     const payload = {
         text: (includeText || textChangedExternally) ? currentText : null,
@@ -319,7 +364,7 @@ async function publishState(includeText) {
             ? textarea.placeholder
             : '输入想发送的消息，或输入 /? 获取帮助',
         generating: isGenerating(),
-        visible: !isAnyDrawerOpen() && !isOtherInputFocused() && !hasBlockingBottomOverlay(),
+        visible,
         wandItems: collectWandMenuItems(),
         qrItems,
     };
@@ -470,6 +515,10 @@ export function installNativeInputBar(context) {
             document.documentElement.dataset.ttNativeInput = 'true';
             scheduleSync(true);
         } else {
+            if (hiddenRecoveryTimer) {
+                clearTimeout(hiddenRecoveryTimer);
+                hiddenRecoveryTimer = 0;
+            }
             delete document.documentElement.dataset.ttNativeInput;
             delete document.documentElement.dataset.ttNativeQr;
         }
@@ -483,7 +532,11 @@ export function installNativeInputBar(context) {
         handleNativeAction(event.detail);
     });
 
-    const observer = new MutationObserver(() => scheduleSync(false));
+    const observer = new MutationObserver(() => {
+        observeBodyShadowRoots(observer);
+        scheduleSync(false);
+    });
+    rootObserver = observer;
     const attachObservers = () => {
         const textarea = document.getElementById('send_textarea');
         if (textarea) {
@@ -495,8 +548,11 @@ export function installNativeInputBar(context) {
             attributes: true,
             attributeFilter: ['style', 'class', 'hidden', 'open', 'placeholder', 'data-generating'],
         });
+        observeBodyShadowRoots(observer);
         document.addEventListener('focusin', () => scheduleSync(false));
         document.addEventListener('focusout', () => scheduleSync(false));
+        window.addEventListener('pointerup', () => setTimeout(() => scheduleSync(false), 120), true);
+        window.addEventListener('click', () => setTimeout(() => scheduleSync(false), 260), true);
         setTimeout(() => scheduleSync(false), 1500);
     };
 

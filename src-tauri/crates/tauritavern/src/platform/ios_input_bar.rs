@@ -6,16 +6,17 @@ use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_core_foundation::CGSize;
+use objc2_core_foundation::{CGRect, CGSize};
 use objc2_foundation::{NSArray, NSObjectProtocol, NSString, NSUserDefaults};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSDirectionalEdgeInsets, NSObjectUIAccessibility, UIAction, UIButton,
     UIButtonConfiguration, UIButtonConfigurationCornerStyle, UIButtonConfigurationSize, UIColor,
     UIContextMenuConfigurationElementOrder, UICornerConfiguration, UIEdgeInsets, UIFont,
     UIGlassEffect, UIGlassEffectStyle, UIImage, UIImageSymbolConfiguration, UIImageSymbolWeight,
-    UILabel, UILayoutConstraintAxis, UILayoutPriorityDefaultHigh, UIMenu, UIMenuElement,
-    UIMenuElementAttributes, UIMenuElementState, UIMenuOptions, UIScrollView, UIScrollViewDelegate,
-    UIStackView, UIStackViewAlignment, UIStackViewDistribution, UIStatusBarStyle, UITextView,
+    UILabel, UILayoutConstraintAxis, UILayoutPriorityDefaultHigh, UILayoutPriorityRequired, UIMenu,
+    UIMenuElement, UIMenuElementAttributes, UIMenuElementState, UIMenuOptions, UIScrollView,
+    UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewDelegate, UIStackView,
+    UIStackViewAlignment, UIStackViewDistribution, UIStatusBarStyle, UITextView,
     UITextViewDelegate, UIUserInterfaceStyle, UIView, UIVisualEffectView,
 };
 use tauri::WebviewWindow;
@@ -75,6 +76,29 @@ impl InputTextDelegate {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let allocated = Self::alloc(mtm).set_ivars(());
         unsafe { msg_send![super(allocated), init] }
+    }
+}
+
+define_class!(
+    #[unsafe(super(UIScrollView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ()]
+    struct QrScrollView;
+
+    unsafe impl NSObjectProtocol for QrScrollView {}
+
+    impl QrScrollView {
+        #[unsafe(method(touchesShouldCancelInContentView:))]
+        fn touches_should_cancel_in_content_view(&self, _view: &UIView) -> bool {
+            true
+        }
+    }
+);
+
+impl QrScrollView {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let allocated = Self::alloc(mtm).set_ivars(());
+        unsafe { msg_send![super(allocated), initWithFrame: CGRect::ZERO] }
     }
 }
 
@@ -140,8 +164,11 @@ impl NativeInputBar {
         );
 
         // Horizontal Liquid Glass Quick Reply capsule row (iOS Home Screen search pill silhouette).
-        let qr_scroll_view = UIScrollView::new(mtm);
+        let qr_scroll_view: Retained<UIScrollView> = Retained::into_super(QrScrollView::new(mtm));
         qr_scroll_view.setTranslatesAutoresizingMaskIntoConstraints(false);
+        qr_scroll_view.setContentInsetAdjustmentBehavior(
+            UIScrollViewContentInsetAdjustmentBehavior::Never,
+        );
         qr_scroll_view.setBackgroundColor(Some(&UIColor::clearColor()));
         qr_scroll_view.setShowsHorizontalScrollIndicator(false);
         qr_scroll_view.setShowsVerticalScrollIndicator(false);
@@ -691,6 +718,8 @@ impl NativeInputBar {
             self.qr_scroll_view.setHidden(true);
             self.qr_height_constraint.setConstant(0.0);
             self.qr_gap_constraint.setConstant(0.0);
+            self.qr_scroll_view.setNeedsLayout();
+            self.root_view.setNeedsLayout();
             return;
         }
 
@@ -701,6 +730,10 @@ impl NativeInputBar {
                 UIVisualEffectView::initWithEffect(UIVisualEffectView::alloc(mtm), Some(&glass));
             pill.setCornerConfiguration(&UICornerConfiguration::capsuleConfiguration());
             pill.setTranslatesAutoresizingMaskIntoConstraints(false);
+            pill.setContentCompressionResistancePriority_forAxis(
+                UILayoutPriorityRequired,
+                UILayoutConstraintAxis::Horizontal,
+            );
 
             let config = UIButtonConfiguration::plainButtonConfiguration(mtm);
             config.setButtonSize(UIButtonConfigurationSize::Small);
@@ -733,6 +766,10 @@ impl NativeInputBar {
             let action = unsafe { UIAction::actionWithHandler(RcBlock::as_ptr(&handler), mtm) };
             let btn = UIButton::buttonWithConfiguration_primaryAction(&config, Some(&action));
             btn.setTranslatesAutoresizingMaskIntoConstraints(false);
+            btn.setContentCompressionResistancePriority_forAxis(
+                UILayoutPriorityRequired,
+                UILayoutConstraintAxis::Horizontal,
+            );
             if let Some(title_label) = btn.titleLabel() {
                 title_label.setNumberOfLines(1);
             }
@@ -762,10 +799,17 @@ impl NativeInputBar {
         self.qr_scroll_view.setHidden(false);
         self.qr_height_constraint.setConstant(QR_ROW_HEIGHT);
         self.qr_gap_constraint.setConstant(QR_ROW_GAP);
+        self.qr_scroll_view.setNeedsLayout();
+        self.root_view.setNeedsLayout();
     }
 
     fn update_visibility(&self) {
-        self.root_view.setHidden(!self.host_enabled || !self.visible);
+        let hidden = !self.host_enabled || !self.visible;
+        self.root_view.setHidden(hidden);
+        if !hidden {
+            self.qr_scroll_view.setNeedsLayout();
+            self.root_view.setNeedsLayout();
+        }
     }
 }
 
