@@ -3,13 +3,13 @@ use std::collections::HashSet;
 use std::f64::consts::PI;
 use std::ptr::NonNull;
 
-use block2::{RcBlock, StackBlock};
+use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject, ProtocolObject};
 use objc2::{
-    AnyThread, ClassType, MainThreadMarker, MainThreadOnly, available, class, define_class,
-    msg_send, sel,
+    AnyThread, ClassType, MainThreadMarker, MainThreadOnly, Message, available, class,
+    define_class, msg_send, sel,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGLineCap, CGLineJoin};
@@ -862,16 +862,17 @@ impl NativeDrawerBar {
                 let customize_arr = NSArray::from_retained_slice(&customize_children);
                 let full_menu = build_more_menu(items, &pinned, &menu_items, &self.window, mtm);
                 let customize_id = CUSTOMIZE_MENU_ID;
-                let update_block = StackBlock::new(|visible_ptr: NonNull<UIMenu>| -> NonNull<UIMenu> {
-                    let visible: &UIMenu = unsafe { visible_ptr.as_ref() };
-                    let replacement = if visible.identifier().to_string() == customize_id {
-                        visible.menuByReplacingChildren(&customize_arr)
-                    } else {
-                        full_menu.clone()
-                    };
-                    NonNull::new(Retained::autorelease_return(replacement))
-                        .expect("autoreleased UIMenu is non-null")
-                });
+                let update_block =
+                    RcBlock::new(move |visible_ptr: NonNull<UIMenu>| -> NonNull<UIMenu> {
+                        let visible: &UIMenu = unsafe { visible_ptr.as_ref() };
+                        let replacement = if visible.identifier().to_string() == customize_id {
+                            visible.menuByReplacingChildren(&customize_arr)
+                        } else {
+                            full_menu.clone()
+                        };
+                        NonNull::new(Retained::autorelease_return(replacement))
+                            .expect("autoreleased UIMenu is non-null")
+                    });
                 unsafe {
                     interaction.updateVisibleMenuWithBlock(&*update_block);
                 }

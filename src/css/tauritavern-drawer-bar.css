@@ -52,6 +52,22 @@
     padding-bottom: 92px;
 }
 
+:root[data-tt-native-input="true"][data-tt-native-qr="true"] #chat {
+    padding-bottom: 134px;
+}
+
+:root[data-tt-native-input="true"][data-tt-native-qr="true"] #form_sheld #qr--bar,
+:root[data-tt-native-input="true"][data-tt-native-qr="true"] #form_sheld #catgod-oracle-qrbar {
+    opacity: 0;
+    height: 0;
+    max-height: 0;
+    overflow: hidden;
+    pointer-events: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
 :root[data-tt-native-input="true"] #form_sheld {
     position: fixed;
     left: 0;

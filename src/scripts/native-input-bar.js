@@ -7,6 +7,7 @@ let scheduled = false;
 let lastObservedWebText = '';
 let lastPublishedKey = null;
 let wandItemElements = new Map();
+let qrItemElements = new Map();
 
 const IGNORED_BODY_IDS = new Set([
     'sheld',
@@ -124,6 +125,110 @@ function collectWandMenuItems() {
     return items;
 }
 
+function isElementHiddenInQrContainer(el, container) {
+    let node = el;
+    while (node && node !== container) {
+        if (node instanceof HTMLElement) {
+            if (
+                node.hidden
+                || node.style.display === 'none'
+                || node.classList.contains('displayNone')
+                || node.classList.contains('qr--hidden')
+                || node.classList.contains('qrq-hidden-by-plugin')
+                || getComputedStyle(node).display === 'none'
+                || getComputedStyle(node).visibility === 'hidden'
+            ) {
+                return true;
+            }
+        }
+        node = node.parentElement;
+    }
+    return false;
+}
+
+function collectQrItems() {
+    const form = document.getElementById('send_form');
+    if (!(form instanceof HTMLElement)) {
+        qrItemElements.clear();
+        delete document.documentElement.dataset.ttNativeQr;
+        return [];
+    }
+
+    const containers = [];
+    const pushContainer = (node) => {
+        if (!(node instanceof HTMLElement) || containers.includes(node)) return;
+        if (node.hidden || node.style.display === 'none' || node.classList.contains('displayNone')) return;
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden') return;
+        if (node.querySelector('iframe, textarea, input, select, canvas')) return;
+        containers.push(node);
+    };
+
+    pushContainer(document.getElementById('catgod-oracle-qrbar'));
+    pushContainer(document.getElementById('qr--bar'));
+    for (const child of form.children) {
+        if (!(child instanceof HTMLElement)) continue;
+        if (child.id === 'nonQRFormItems') continue;
+        pushContainer(child);
+    }
+
+    const items = [];
+    const seenEls = new Set();
+    const usedIds = new Set();
+    const nextMap = new Map();
+
+    for (const container of containers) {
+        const candidates = container.querySelectorAll(
+            '#catgod-oracle-qr-button, .qr--button, button, .menu_button, [role="button"]',
+        );
+        for (const el of candidates) {
+            if (!(el instanceof HTMLElement)) continue;
+            if (el.id === 'qr--popoutTrigger') continue;
+            if (seenEls.has(el)) continue;
+
+            let ancestorCollected = false;
+            for (const existing of seenEls) {
+                if (existing.contains(el)) {
+                    ancestorCollected = true;
+                    break;
+                }
+            }
+            if (ancestorCollected) continue;
+            if (isElementHiddenInQrContainer(el, container)) continue;
+
+            const rawLabel = el.querySelector('.qr--button-label')?.textContent
+                || el.textContent
+                || el.getAttribute('title')
+                || el.getAttribute('aria-label')
+                || '';
+            const label = rawLabel.replace(/\s+/g, ' ').trim();
+            if (!label) continue;
+
+            const id = (el.id && !usedIds.has(el.id)) ? el.id : `tt_qr_${items.length}`;
+            usedIds.add(id);
+            seenEls.add(el);
+            nextMap.set(id, el);
+
+            const startsWithEmoji = /^[\p{Extended_Pictographic}]/u.test(label);
+            items.push({
+                id,
+                label,
+                iconHint: startsWithEmoji ? null : extractFaIconHint(el),
+            });
+            if (items.length >= 24) break;
+        }
+        if (items.length >= 24) break;
+    }
+
+    qrItemElements = nextMap;
+    if (active && items.length > 0) {
+        document.documentElement.dataset.ttNativeQr = 'true';
+    } else {
+        delete document.documentElement.dataset.ttNativeQr;
+    }
+    return items;
+}
+
 function isAnyDrawerOpen() {
     return Boolean(document.querySelector('#top-settings-holder > .drawer > .drawer-content.openDrawer'));
 }
@@ -206,6 +311,8 @@ async function publishState(includeText) {
         lastObservedWebText = currentText;
     }
 
+    const qrItems = collectQrItems();
+
     const payload = {
         text: (includeText || textChangedExternally) ? currentText : null,
         placeholder: (textarea instanceof HTMLTextAreaElement && textarea.placeholder)
@@ -214,6 +321,7 @@ async function publishState(includeText) {
         generating: isGenerating(),
         visible: !isAnyDrawerOpen() && !isOtherInputFocused() && !hasBlockingBottomOverlay(),
         wandItems: collectWandMenuItems(),
+        qrItems,
     };
 
     const key = JSON.stringify(payload);
@@ -257,6 +365,15 @@ function handleNativeAction(detail) {
 
     if (action === 'wand_item' && typeof detail.itemId === 'string') {
         const target = wandItemElements.get(detail.itemId) || document.getElementById(detail.itemId);
+        if (target instanceof HTMLElement) {
+            target.click();
+            scheduleSync(false);
+        }
+        return;
+    }
+
+    if (action === 'qr_item' && typeof detail.itemId === 'string') {
+        const target = qrItemElements.get(detail.itemId) || document.getElementById(detail.itemId);
         if (target instanceof HTMLElement) {
             target.click();
             scheduleSync(false);
@@ -354,6 +471,7 @@ export function installNativeInputBar(context) {
             scheduleSync(true);
         } else {
             delete document.documentElement.dataset.ttNativeInput;
+            delete document.documentElement.dataset.ttNativeQr;
         }
     });
 

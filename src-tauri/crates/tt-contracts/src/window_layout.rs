@@ -85,6 +85,15 @@ pub struct NativeWandMenuItem {
     pub icon_hint: Option<String>,
 }
 
+/// A single Quick Reply / extension bar button mirrored into the native iOS Liquid Glass QR strip.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeQrItem {
+    pub id: String,
+    pub label: String,
+    pub icon_hint: Option<String>,
+}
+
 /// State synchronized from the web chat input to the native iOS Liquid Glass input island.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,4 +105,6 @@ pub struct NativeInputBarState {
     pub visible: bool,
     #[serde(default)]
     pub wand_items: Vec<NativeWandMenuItem>,
+    #[serde(default)]
+    pub qr_items: Vec<NativeQrItem>,
 }

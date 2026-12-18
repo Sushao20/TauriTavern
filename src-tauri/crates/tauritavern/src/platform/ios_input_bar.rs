@@ -9,17 +9,17 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSArray, NSObjectProtocol, NSString, NSUserDefaults};
 use objc2_ui_kit::{
-    NSLayoutConstraint, NSObjectUIAccessibility, UIAction, UIButton, UIButtonConfiguration,
-    UIButtonConfigurationCornerStyle, UIColor, UIContextMenuConfigurationElementOrder,
-    UICornerConfiguration, UIEdgeInsets, UIFont, UIGlassEffect, UIGlassEffectStyle, UIImage,
-    UIImageSymbolConfiguration, UIImageSymbolWeight, UILabel, UILayoutConstraintAxis,
-    UILayoutPriorityDefaultHigh, UIMenu, UIMenuElement, UIMenuElementAttributes,
-    UIMenuElementState, UIMenuOptions, UIScrollViewDelegate, UIStackView, UIStackViewAlignment,
-    UIStackViewDistribution, UIStatusBarStyle, UITextView, UITextViewDelegate,
-    UIUserInterfaceStyle, UIView, UIVisualEffectView,
+    NSLayoutConstraint, NSDirectionalEdgeInsets, NSObjectUIAccessibility, UIAction, UIButton,
+    UIButtonConfiguration, UIButtonConfigurationCornerStyle, UIButtonConfigurationSize, UIColor,
+    UIContextMenuConfigurationElementOrder, UICornerConfiguration, UIEdgeInsets, UIFont,
+    UIGlassEffect, UIGlassEffectStyle, UIImage, UIImageSymbolConfiguration, UIImageSymbolWeight,
+    UILabel, UILayoutConstraintAxis, UILayoutPriorityDefaultHigh, UIMenu, UIMenuElement,
+    UIMenuElementAttributes, UIMenuElementState, UIMenuOptions, UIScrollView, UIScrollViewDelegate,
+    UIStackView, UIStackViewAlignment, UIStackViewDistribution, UIStatusBarStyle, UITextView,
+    UITextViewDelegate, UIUserInterfaceStyle, UIView, UIVisualEffectView,
 };
 use tauri::WebviewWindow;
-use tt_contracts::window_layout::{NativeInputBarState, NativeWandMenuItem};
+use tt_contracts::window_layout::{NativeInputBarState, NativeQrItem, NativeWandMenuItem};
 use tt_domain::errors::DomainError;
 
 const WAND_PIN_PREF_KEY: &str = "tt.ios.input_bar.pin_wand";
@@ -30,6 +30,11 @@ const ACTION_BTN_SIZE: f64 = 42.0;
 const SYMBOL_POINT_SIZE: f64 = 19.5;
 const SINGLE_TEXT_HEIGHT: f64 = 38.0;
 const MAX_TEXT_HEIGHT: f64 = 128.0;
+const QR_ROW_HEIGHT: f64 = 38.0;
+const QR_PILL_HEIGHT: f64 = 34.0;
+const QR_ROW_GAP: f64 = 8.0;
+const QR_SIDE_INSET: f64 = 14.0;
+const QR_SYMBOL_POINT_SIZE: f64 = 12.5;
 
 fn load_wand_pinned() -> bool {
     let defaults = NSUserDefaults::standardUserDefaults();
@@ -82,6 +87,13 @@ enum ActionButtonVisual {
 
 pub(super) struct NativeInputBar {
     root_view: Retained<UIView>,
+    input_box: Retained<UIView>,
+    qr_scroll_view: Retained<UIScrollView>,
+    qr_stack: Retained<UIStackView>,
+    qr_height_constraint: Retained<NSLayoutConstraint>,
+    qr_gap_constraint: Retained<NSLayoutConstraint>,
+    qr_items: Vec<NativeQrItem>,
+    qr_pills: Vec<Retained<UIVisualEffectView>>,
     menu_button: Retained<UIButton>,
     wand_button: Retained<UIButton>,
     text_view: Retained<UITextView>,
@@ -116,13 +128,93 @@ impl NativeInputBar {
             &NSArray::from_retained_slice(&[
                 root_view
                     .leadingAnchor()
-                    .constraintEqualToAnchor_constant(&safe.leadingAnchor(), INPUT_SIDE_MARGIN),
+                    .constraintEqualToAnchor(&safe.leadingAnchor()),
                 root_view
                     .trailingAnchor()
-                    .constraintEqualToAnchor_constant(&safe.trailingAnchor(), -INPUT_SIDE_MARGIN),
+                    .constraintEqualToAnchor(&safe.trailingAnchor()),
                 root_view
                     .bottomAnchor()
                     .constraintEqualToAnchor_constant(&keyboard.topAnchor(), -INPUT_BOTTOM_GAP),
+            ]),
+            mtm,
+        );
+
+        // Horizontal Liquid Glass Quick Reply capsule row (iOS Home Screen search pill silhouette).
+        let qr_scroll_view = UIScrollView::new(mtm);
+        qr_scroll_view.setTranslatesAutoresizingMaskIntoConstraints(false);
+        qr_scroll_view.setBackgroundColor(Some(&UIColor::clearColor()));
+        qr_scroll_view.setShowsHorizontalScrollIndicator(false);
+        qr_scroll_view.setShowsVerticalScrollIndicator(false);
+        qr_scroll_view.setAlwaysBounceHorizontal(true);
+        qr_scroll_view.setDelaysContentTouches(false);
+        qr_scroll_view.setCanCancelContentTouches(true);
+        qr_scroll_view.setContentInset(UIEdgeInsets {
+            top: 0.0,
+            left: QR_SIDE_INSET,
+            bottom: 0.0,
+            right: QR_SIDE_INSET,
+        });
+        qr_scroll_view.setHidden(true);
+        root_view.addSubview(&qr_scroll_view);
+
+        let qr_stack =
+            UIStackView::initWithArrangedSubviews(UIStackView::alloc(mtm), &NSArray::new());
+        qr_stack.setAxis(UILayoutConstraintAxis::Horizontal);
+        qr_stack.setAlignment(UIStackViewAlignment::Center);
+        qr_stack.setDistribution(UIStackViewDistribution::Fill);
+        qr_stack.setSpacing(8.0);
+        qr_stack.setTranslatesAutoresizingMaskIntoConstraints(false);
+        qr_scroll_view.addSubview(&qr_stack);
+
+        let qr_height_constraint = qr_scroll_view.heightAnchor().constraintEqualToConstant(0.0);
+        let qr_content_guide = qr_scroll_view.contentLayoutGuide();
+        let qr_frame_guide = qr_scroll_view.frameLayoutGuide();
+
+        let input_box = UIView::new(mtm);
+        input_box.setTranslatesAutoresizingMaskIntoConstraints(false);
+        root_view.addSubview(&input_box);
+
+        let qr_gap_constraint = input_box
+            .topAnchor()
+            .constraintEqualToAnchor_constant(&qr_scroll_view.bottomAnchor(), 0.0);
+
+        NSLayoutConstraint::activateConstraints(
+            &NSArray::from_retained_slice(&[
+                qr_scroll_view
+                    .topAnchor()
+                    .constraintEqualToAnchor(&root_view.topAnchor()),
+                qr_scroll_view
+                    .leadingAnchor()
+                    .constraintEqualToAnchor(&root_view.leadingAnchor()),
+                qr_scroll_view
+                    .trailingAnchor()
+                    .constraintEqualToAnchor(&root_view.trailingAnchor()),
+                qr_height_constraint.clone(),
+                qr_stack
+                    .topAnchor()
+                    .constraintEqualToAnchor(&qr_content_guide.topAnchor()),
+                qr_stack
+                    .bottomAnchor()
+                    .constraintEqualToAnchor(&qr_content_guide.bottomAnchor()),
+                qr_stack
+                    .leadingAnchor()
+                    .constraintEqualToAnchor(&qr_content_guide.leadingAnchor()),
+                qr_stack
+                    .trailingAnchor()
+                    .constraintEqualToAnchor(&qr_content_guide.trailingAnchor()),
+                qr_stack
+                    .heightAnchor()
+                    .constraintEqualToAnchor(&qr_frame_guide.heightAnchor()),
+                qr_gap_constraint.clone(),
+                input_box
+                    .leadingAnchor()
+                    .constraintEqualToAnchor_constant(&root_view.leadingAnchor(), INPUT_SIDE_MARGIN),
+                input_box
+                    .trailingAnchor()
+                    .constraintEqualToAnchor_constant(&root_view.trailingAnchor(), -INPUT_SIDE_MARGIN),
+                input_box
+                    .bottomAnchor()
+                    .constraintEqualToAnchor(&root_view.bottomAnchor()),
             ]),
             mtm,
         );
@@ -137,38 +229,38 @@ impl NativeInputBar {
         ));
         capsule.setTranslatesAutoresizingMaskIntoConstraints(false);
         capsule.setUserInteractionEnabled(false);
-        root_view.addSubview(&capsule);
+        input_box.addSubview(&capsule);
 
         let content = UIView::new(mtm);
         content.setTranslatesAutoresizingMaskIntoConstraints(false);
-        root_view.addSubview(&content);
+        input_box.addSubview(&content);
 
         NSLayoutConstraint::activateConstraints(
             &NSArray::from_retained_slice(&[
                 capsule
                     .topAnchor()
-                    .constraintEqualToAnchor(&root_view.topAnchor()),
+                    .constraintEqualToAnchor(&input_box.topAnchor()),
                 capsule
                     .bottomAnchor()
-                    .constraintEqualToAnchor(&root_view.bottomAnchor()),
+                    .constraintEqualToAnchor(&input_box.bottomAnchor()),
                 capsule
                     .leadingAnchor()
-                    .constraintEqualToAnchor(&root_view.leadingAnchor()),
+                    .constraintEqualToAnchor(&input_box.leadingAnchor()),
                 capsule
                     .trailingAnchor()
-                    .constraintEqualToAnchor(&root_view.trailingAnchor()),
+                    .constraintEqualToAnchor(&input_box.trailingAnchor()),
                 content
                     .topAnchor()
-                    .constraintEqualToAnchor(&root_view.topAnchor()),
+                    .constraintEqualToAnchor(&input_box.topAnchor()),
                 content
                     .bottomAnchor()
-                    .constraintEqualToAnchor(&root_view.bottomAnchor()),
+                    .constraintEqualToAnchor(&input_box.bottomAnchor()),
                 content
                     .leadingAnchor()
-                    .constraintEqualToAnchor(&root_view.leadingAnchor()),
+                    .constraintEqualToAnchor(&input_box.leadingAnchor()),
                 content
                     .trailingAnchor()
-                    .constraintEqualToAnchor(&root_view.trailingAnchor()),
+                    .constraintEqualToAnchor(&input_box.trailingAnchor()),
             ]),
             mtm,
         );
@@ -369,6 +461,13 @@ impl NativeInputBar {
 
         let bar = Self {
             root_view,
+            input_box,
+            qr_scroll_view,
+            qr_stack,
+            qr_height_constraint,
+            qr_gap_constraint,
+            qr_items: Vec::new(),
+            qr_pills: Vec::new(),
             menu_button,
             wand_button,
             text_view,
@@ -421,6 +520,10 @@ impl NativeInputBar {
         if wand_changed {
             self.wand_items = state.wand_items;
         }
+        let qr_changed = self.qr_items != state.qr_items;
+        if qr_changed {
+            self.qr_items = state.qr_items;
+        }
 
         if let Some(incoming_text) = state.text {
             let current = self.text_view.text().to_string();
@@ -436,6 +539,9 @@ impl NativeInputBar {
         self.refresh_action_button();
         if wand_changed {
             self.rebuild_menus();
+        }
+        if qr_changed {
+            self.rebuild_qr_bar();
         }
         self.update_visibility();
     }
@@ -518,7 +624,7 @@ impl NativeInputBar {
         }
 
         if self.expanded {
-            let avail_width = (self.root_view.bounds().size.width - 24.0).max(240.0);
+            let avail_width = (self.input_box.bounds().size.width - 24.0).max(240.0);
             let needed = self
                 .text_view
                 .sizeThatFits(CGSize::new(avail_width, f64::MAX))
@@ -572,6 +678,90 @@ impl NativeInputBar {
             build_wand_menu_children(&self.wand_items, self.wand_pinned, &self.window, mtm);
         let wand_menu = UIMenu::menuWithChildren(&NSArray::from_retained_slice(&wand_children), mtm);
         self.wand_button.setMenu(Some(&wand_menu));
+    }
+
+    fn rebuild_qr_bar(&mut self) {
+        let mtm = self.root_view.mtm();
+        for pill in self.qr_pills.drain(..) {
+            self.qr_stack.removeArrangedSubview(&pill);
+            pill.removeFromSuperview();
+        }
+
+        if self.qr_items.is_empty() {
+            self.qr_scroll_view.setHidden(true);
+            self.qr_height_constraint.setConstant(0.0);
+            self.qr_gap_constraint.setConstant(0.0);
+            return;
+        }
+
+        for item in &self.qr_items {
+            let glass = UIGlassEffect::effectWithStyle(UIGlassEffectStyle::Regular, mtm);
+            glass.setInteractive(true);
+            let pill =
+                UIVisualEffectView::initWithEffect(UIVisualEffectView::alloc(mtm), Some(&glass));
+            pill.setCornerConfiguration(&UICornerConfiguration::capsuleConfiguration());
+            pill.setTranslatesAutoresizingMaskIntoConstraints(false);
+
+            let config = UIButtonConfiguration::plainButtonConfiguration(mtm);
+            config.setButtonSize(UIButtonConfigurationSize::Small);
+            config.setCornerStyle(UIButtonConfigurationCornerStyle::Capsule);
+            config.setBaseForegroundColor(Some(&UIColor::labelColor()));
+            config.setTitle(Some(&NSString::from_str(&item.label)));
+            config.setContentInsets(NSDirectionalEdgeInsets {
+                top: 0.0,
+                leading: 13.0,
+                bottom: 0.0,
+                trailing: 13.0,
+            });
+            if let Some(hint) = item.icon_hint.as_deref() {
+                if let Ok(img) = system_image(wand_sf_symbol(Some(hint))) {
+                    config.setImage(Some(&img));
+                    config.setImagePadding(4.5);
+                    config.setPreferredSymbolConfigurationForImage(Some(
+                        &UIImageSymbolConfiguration::configurationWithPointSize_weight(
+                            QR_SYMBOL_POINT_SIZE,
+                            UIImageSymbolWeight::Medium,
+                        ),
+                    ));
+                }
+            }
+
+            let win = self.window.clone();
+            let item_id = item.id.clone();
+            let handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
+                RcBlock::new(move |_action: NonNull<UIAction>| emit_qr_item(&win, &item_id));
+            let action = unsafe { UIAction::actionWithHandler(RcBlock::as_ptr(&handler), mtm) };
+            let btn = UIButton::buttonWithConfiguration_primaryAction(&config, Some(&action));
+            btn.setTranslatesAutoresizingMaskIntoConstraints(false);
+            if let Some(title_label) = btn.titleLabel() {
+                title_label.setNumberOfLines(1);
+            }
+            btn.setAccessibilityLabel(Some(&NSString::from_str(&item.label)), mtm);
+
+            let pill_content = pill.contentView();
+            pill_content.addSubview(&btn);
+            NSLayoutConstraint::activateConstraints(
+                &NSArray::from_retained_slice(&[
+                    pill.heightAnchor().constraintEqualToConstant(QR_PILL_HEIGHT),
+                    btn.topAnchor()
+                        .constraintEqualToAnchor(&pill_content.topAnchor()),
+                    btn.bottomAnchor()
+                        .constraintEqualToAnchor(&pill_content.bottomAnchor()),
+                    btn.leadingAnchor()
+                        .constraintEqualToAnchor(&pill_content.leadingAnchor()),
+                    btn.trailingAnchor()
+                        .constraintEqualToAnchor(&pill_content.trailingAnchor()),
+                ]),
+                mtm,
+            );
+
+            self.qr_stack.addArrangedSubview(&pill);
+            self.qr_pills.push(pill);
+        }
+
+        self.qr_scroll_view.setHidden(false);
+        self.qr_height_constraint.setConstant(QR_ROW_HEIGHT);
+        self.qr_gap_constraint.setConstant(QR_ROW_GAP);
     }
 
     fn update_visibility(&self) {
@@ -873,5 +1063,14 @@ fn emit_wand_item(window: &WebviewWindow, item_id: &str) {
         "window.dispatchEvent(new CustomEvent('tt-input-bar-action',{{detail:{detail}}}));"
     )) {
         tracing::warn!("Emit native input bar wand item {item_id}: {error}");
+    }
+}
+
+fn emit_qr_item(window: &WebviewWindow, item_id: &str) {
+    let detail = serde_json::json!({ "action": "qr_item", "itemId": item_id });
+    if let Err(error) = window.eval(format!(
+        "window.dispatchEvent(new CustomEvent('tt-input-bar-action',{{detail:{detail}}}));"
+    )) {
+        tracing::warn!("Emit native input bar qr item {item_id}: {error}");
     }
 }
