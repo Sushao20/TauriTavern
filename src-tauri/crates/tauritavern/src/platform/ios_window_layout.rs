@@ -65,6 +65,9 @@ define_class!(
             if let Some(bar) = self.ivars().drawer_bar.borrow().as_ref() {
                 bar.layout_selection_pill();
             }
+            if let Some(input) = self.ivars().input_bar.borrow().as_ref() {
+                input.update_bottom_inset(self);
+            }
         }
     }
 );

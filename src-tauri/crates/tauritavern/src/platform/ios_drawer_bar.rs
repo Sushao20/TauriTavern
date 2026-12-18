@@ -37,7 +37,7 @@ const BUTTON_LENGTH: f64 = 44.0;
 const CAPSULE_PADDING: f64 = 6.0;
 const FLOATING_BAR_HEIGHT: f64 = 52.0;
 const FLOATING_TOP_GAP: f64 = 6.0;
-const FLOATING_SIDE_MARGIN: f64 = 16.0;
+const FLOATING_SIDE_MARGIN: f64 = 20.0;
 const ISLAND_SPACING: f64 = 10.0;
 const SYMBOL_POINT_SIZE: f64 = 18.5;
 const DOT_POINT_SIZE: f64 = 7.0;
@@ -45,15 +45,17 @@ const DOT_POINT_SIZE: f64 = 7.0;
 const DOT_OFFSET: f64 = 11.0;
 const VERTICAL_BAR_EDGE_UNSPECIFIED: NSInteger = 0;
 
-const MAX_PINNED_BUTTONS: usize = 4;
+const MAX_PINNED_BUTTONS: usize = 7;
 const CUSTOMIZE_MENU_ID: &str = "tt.ios.drawer_bar.customize";
 const PINNED_IDS_PREF_KEY: &str = "tt.ios.drawer_bar.pinned_ids";
 const LIQUID_GLASS_DISABLED_PREF_KEY: &str = "tt.ios.liquid_glass.disabled";
-const DEFAULT_PINNED_IDS: [&str; 4] = [
+const DEFAULT_PINNED_IDS: [&str; 6] = [
     "ai-config-button",
     "sys-settings-button",
     "WI-SP-button",
     "rightNavHolder",
+    "extensions-settings-button",
+    "user-settings-button",
 ];
 
 pub(super) fn is_liquid_glass_supported() -> bool {
@@ -975,8 +977,8 @@ impl NativeDrawerBar {
             return None;
         }
         let slot_w = stack_bounds.size.width / count as f64;
-        let lens_w = (slot_w * 1.18).max(56.0);
         let lens_h = FLOATING_BAR_HEIGHT + 12.0;
+        let lens_w = (slot_w * 1.24).max(lens_h);
         let min_cx = slot_w * 0.5;
         let max_cx = (stack_bounds.size.width - slot_w * 0.5).max(min_cx);
         let center_x = center_x_in_stack.clamp(min_cx, max_cx);

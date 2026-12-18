@@ -24,17 +24,18 @@ use tt_contracts::window_layout::{NativeInputBarState, NativeQrItem, NativeWandM
 use tt_domain::errors::DomainError;
 
 const WAND_PIN_PREF_KEY: &str = "tt.ios.input_bar.pin_wand";
-const INPUT_SIDE_MARGIN: f64 = 12.0;
-const INPUT_BOTTOM_GAP: f64 = 8.0;
-const CAPSULE_MAX_RADIUS: f64 = 27.0;
+const INPUT_SIDE_MARGIN: f64 = 20.0;
+const INPUT_KEYBOARD_GAP: f64 = 8.0;
+const INPUT_RESTING_BOTTOM: f64 = 20.0;
+const CAPSULE_MAX_RADIUS: f64 = 26.0;
 const ACTION_BTN_SIZE: f64 = 42.0;
 const SYMBOL_POINT_SIZE: f64 = 19.5;
-const SINGLE_TEXT_HEIGHT: f64 = 38.0;
+const SINGLE_TEXT_HEIGHT: f64 = 36.0;
 const MAX_TEXT_HEIGHT: f64 = 128.0;
 const QR_ROW_HEIGHT: f64 = 38.0;
 const QR_PILL_HEIGHT: f64 = 34.0;
 const QR_ROW_GAP: f64 = 8.0;
-const QR_SIDE_INSET: f64 = 14.0;
+const QR_SIDE_INSET: f64 = 20.0;
 const QR_SYMBOL_POINT_SIZE: f64 = 12.5;
 
 fn load_wand_pinned() -> bool {
@@ -127,6 +128,7 @@ pub(super) struct NativeInputBar {
     single_constraints: Retained<NSArray<NSLayoutConstraint>>,
     expanded_constraints: Retained<NSArray<NSLayoutConstraint>>,
     text_height_constraint: Retained<NSLayoutConstraint>,
+    bottom_constraint: Retained<NSLayoutConstraint>,
     expanded: bool,
     generating: bool,
     visible: bool,
@@ -148,6 +150,10 @@ impl NativeInputBar {
         root_view.setTranslatesAutoresizingMaskIntoConstraints(false);
         host.addSubview(&root_view);
 
+        let bottom_constraint = root_view
+            .bottomAnchor()
+            .constraintEqualToAnchor_constant(&keyboard.topAnchor(), -INPUT_KEYBOARD_GAP);
+
         NSLayoutConstraint::activateConstraints(
             &NSArray::from_retained_slice(&[
                 root_view
@@ -156,9 +162,7 @@ impl NativeInputBar {
                 root_view
                     .trailingAnchor()
                     .constraintEqualToAnchor(&safe.trailingAnchor()),
-                root_view
-                    .bottomAnchor()
-                    .constraintEqualToAnchor_constant(&keyboard.topAnchor(), -INPUT_BOTTOM_GAP),
+                bottom_constraint.clone(),
             ]),
             mtm,
         );
@@ -504,6 +508,7 @@ impl NativeInputBar {
             single_constraints,
             expanded_constraints,
             text_height_constraint,
+            bottom_constraint,
             expanded: false,
             generating: false,
             visible: true,
@@ -514,9 +519,24 @@ impl NativeInputBar {
             syncing_from_web: false,
             window,
         };
+        bar.update_bottom_inset(host);
         bar.rebuild_menus();
         bar.update_visibility();
         bar
+    }
+
+    pub fn update_bottom_inset(&self, host: &UIView) {
+        let safe_bottom = host.safeAreaInsets().bottom;
+        let keyboard_height = host.keyboardLayoutGuide().layoutFrame().size.height;
+        let keyboard_open = keyboard_height > safe_bottom + 4.0;
+        let target = if keyboard_open {
+            -INPUT_KEYBOARD_GAP
+        } else {
+            (safe_bottom - INPUT_RESTING_BOTTOM).max(-INPUT_KEYBOARD_GAP)
+        };
+        if (self.bottom_constraint.constant() - target).abs() > 0.5 {
+            self.bottom_constraint.setConstant(target);
+        }
     }
 
     pub fn set_status_bar_style(&self, style: UIStatusBarStyle) {
@@ -742,9 +762,9 @@ impl NativeInputBar {
             config.setTitle(Some(&NSString::from_str(&item.label)));
             config.setContentInsets(NSDirectionalEdgeInsets {
                 top: 0.0,
-                leading: 13.0,
+                leading: 12.0,
                 bottom: 0.0,
-                trailing: 13.0,
+                trailing: 12.0,
             });
             if let Some(hint) = item.icon_hint.as_deref() {
                 if let Ok(img) = system_image(wand_sf_symbol(Some(hint))) {
