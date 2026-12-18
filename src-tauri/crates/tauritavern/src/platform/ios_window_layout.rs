@@ -10,9 +10,9 @@ use objc2_foundation::{NSArray, NSData, NSObjectProtocol, NSPoint, NSRect, NSSiz
 use objc2_ui_kit::{
     NSLayoutConstraint, UIColor, UIGestureRecognizer, UIGestureRecognizerDelegate,
     UIGestureRecognizerState, UIImage, UIImageView, UILayoutGuide, UILayoutPriorityDefaultHigh,
-    UIPanGestureRecognizer, UIScrollView, UIScrollViewContentInsetAdjustmentBehavior,
-    UIScrollViewKeyboardDismissMode, UIStatusBarStyle, UIView, UIViewAutoresizing,
-    UIViewLayoutRegion, UIViewLayoutRegionAdaptivityAxis,
+    UILongPressGestureRecognizer, UIPanGestureRecognizer, UIScrollView,
+    UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewKeyboardDismissMode, UIStatusBarStyle,
+    UIView, UIViewAutoresizing, UIViewLayoutRegion, UIViewLayoutRegionAdaptivityAxis,
 };
 use tauri::{AppHandle, WebviewWindow};
 use tt_adapter_media::window_backdrop::{BackdropStrip, StripEdge};
@@ -62,6 +62,9 @@ define_class!(
         fn layout_subviews(&self) {
             unsafe { let _: () = msg_send![super(self), layoutSubviews]; }
             self.publish_window();
+            if let Some(bar) = self.ivars().drawer_bar.borrow().as_ref() {
+                bar.layout_selection_pill();
+            }
         }
     }
 );
@@ -645,11 +648,11 @@ pub(super) fn flush_more_menu_if_dirty() {
     });
 }
 
-pub(super) fn on_drawer_bar_pan(pan: &UIPanGestureRecognizer) {
+pub(super) fn on_drawer_bar_press(gesture: &UILongPressGestureRecognizer) {
     MAIN_HOST.with(|slot| {
         if let Some(host) = slot.borrow().as_ref() {
             if let Some(bar) = host.ivars().drawer_bar.borrow_mut().as_mut() {
-                bar.handle_pan(pan);
+                bar.handle_press(gesture);
             }
         }
     });

@@ -2,6 +2,7 @@
 use std::collections::HashSet;
 use std::f64::consts::PI;
 use std::ptr::NonNull;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -21,11 +22,11 @@ use objc2_ui_kit::{
     UIGestureRecognizerState, UIGlassContainerEffect, UIGlassEffect, UIGlassEffectStyle,
     UIGraphicsImageRenderer, UIGraphicsImageRendererContext, UIGraphicsImageRendererFormat,
     UIImage, UIImageRenderingMode, UIImageSymbolConfiguration, UIImageSymbolWeight, UIImageView,
-    UILargeContentViewerInteraction, UILayoutConstraintAxis, UILayoutPriorityDefaultHigh, UIMenu,
-    UIMenuElement, UIMenuElementAttributes, UIMenuElementState, UIMenuOptions,
-    UIPanGestureRecognizer, UIRectEdge, UISelectionFeedbackGenerator, UIStackView,
+    UILargeContentViewerInteraction, UILayoutConstraintAxis, UILayoutPriorityDefaultHigh,
+    UILongPressGestureRecognizer, UIMenu, UIMenuElement, UIMenuElementAttributes,
+    UIMenuElementState, UIMenuOptions, UIRectEdge, UISelectionFeedbackGenerator, UIStackView,
     UIStackViewAlignment, UIStackViewDistribution, UIStatusBarStyle, UITraitEnvironment,
-    UIUserInterfaceStyle, UIView, UIViewLayoutRegion, UIVisualEffectView,
+    UIUserInterfaceStyle, UIView, UIViewAnimationOptions, UIViewLayoutRegion, UIVisualEffectView,
 };
 use tauri::WebviewWindow;
 use tt_contracts::window_layout::{DrawerBarEdge, DrawerBarItem, DrawerBarMark};
@@ -495,19 +496,19 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = ()]
-    struct TopBarPanTarget;
+    struct TopBarPressTarget;
 
-    unsafe impl NSObjectProtocol for TopBarPanTarget {}
+    unsafe impl NSObjectProtocol for TopBarPressTarget {}
 
-    impl TopBarPanTarget {
-        #[unsafe(method(handleTopBarPan:))]
-        fn handle_top_bar_pan(&self, pan: &UIPanGestureRecognizer) {
-            super::ios_window_layout::on_drawer_bar_pan(pan);
+    impl TopBarPressTarget {
+        #[unsafe(method(handleTopBarPress:))]
+        fn handle_top_bar_press(&self, gesture: &UILongPressGestureRecognizer) {
+            super::ios_window_layout::on_drawer_bar_press(gesture);
         }
     }
 );
 
-impl TopBarPanTarget {
+impl TopBarPressTarget {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let allocated = Self::alloc(mtm).set_ivars(());
         unsafe { msg_send![super(allocated), init] }
@@ -518,6 +519,8 @@ pub(super) struct NativeDrawerBar {
     bar: SystemBar,
     host: Retained<UIView>,
     root: Retained<UIVisualEffectView>,
+    primary_content: Option<Retained<UIView>>,
+    selection_pill: Option<Retained<UIView>>,
     stack: Retained<UIStackView>,
     more_button: Option<Retained<UIButton>>,
     more_mark: Option<DrawerBarMark>,
@@ -526,8 +529,13 @@ pub(super) struct NativeDrawerBar {
     more_menu_dirty: bool,
     drag_lens: Option<Retained<UIVisualEffectView>>,
     haptics: Option<Retained<UISelectionFeedbackGenerator>>,
-    _pan_target: Option<Retained<TopBarPanTarget>>,
+    _press_target: Option<Retained<TopBarPressTarget>>,
+    drag_active: bool,
+    drag_start_index: Option<usize>,
     drag_hover_index: Option<usize>,
+    drag_moved_slot: bool,
+    drag_began_at: Option<Instant>,
+    optimistic_open_index: Option<usize>,
     buttons: Vec<DrawerButton>,
     shown: bool,
     window: WebviewWindow,
@@ -613,6 +621,8 @@ impl NativeDrawerBar {
             bar,
             host: host.retain(),
             root: capsule,
+            primary_content: None,
+            selection_pill: None,
             stack,
             more_button: None,
             more_mark: None,
@@ -621,8 +631,13 @@ impl NativeDrawerBar {
             more_menu_dirty: false,
             drag_lens: None,
             haptics: None,
-            _pan_target: None,
+            _press_target: None,
+            drag_active: false,
+            drag_start_index: None,
             drag_hover_index: None,
+            drag_moved_slot: false,
+            drag_began_at: None,
+            optimistic_open_index: None,
             buttons: Vec::new(),
             shown: true,
             window,
@@ -698,12 +713,15 @@ impl NativeDrawerBar {
         primary_capsule.setCornerConfiguration(&UICornerConfiguration::capsuleConfiguration());
         primary_capsule.setTranslatesAutoresizingMaskIntoConstraints(false);
 
-        let pan_target = TopBarPanTarget::new(mtm);
-        let pan = UIPanGestureRecognizer::new(mtm);
+        let press_target = TopBarPressTarget::new(mtm);
+        let press = UILongPressGestureRecognizer::new(mtm);
+        press.setMinimumPressDuration(0.0);
+        press.setAllowableMovement(10_000.0);
+        press.setCancelsTouchesInView(true);
         unsafe {
-            pan.addTarget_action(&pan_target, sel!(handleTopBarPan:));
+            press.addTarget_action(&press_target, sel!(handleTopBarPress:));
         }
-        primary_capsule.addGestureRecognizer(&pan);
+        primary_capsule.addGestureRecognizer(&press);
         let haptics = UISelectionFeedbackGenerator::feedbackGeneratorForView(&primary_capsule);
 
         let stack = UIStackView::initWithArrangedSubviews(UIStackView::alloc(mtm), &NSArray::new());
@@ -711,7 +729,15 @@ impl NativeDrawerBar {
         stack.setDistribution(UIStackViewDistribution::FillEqually);
         stack.setTranslatesAutoresizingMaskIntoConstraints(false);
 
+        let selection_pill = UIView::new(mtm);
+        selection_pill.setBackgroundColor(Some(&UIColor::labelColor().colorWithAlphaComponent(0.16)));
+        selection_pill.setCornerConfiguration(&UICornerConfiguration::capsuleConfiguration());
+        selection_pill.setUserInteractionEnabled(false);
+        selection_pill.setAlpha(0.0);
+        selection_pill.setHidden(true);
+
         let primary_content = primary_capsule.contentView();
+        primary_content.addSubview(&selection_pill);
         primary_content.addSubview(&stack);
         NSLayoutConstraint::activateConstraints(
             &NSArray::from_retained_slice(&[
@@ -804,6 +830,8 @@ impl NativeDrawerBar {
             bar,
             host: host.retain(),
             root,
+            primary_content: Some(primary_content),
+            selection_pill: Some(selection_pill),
             stack,
             more_button: Some(more_button),
             more_mark: None,
@@ -812,8 +840,13 @@ impl NativeDrawerBar {
             more_menu_dirty: false,
             drag_lens: Some(drag_lens),
             haptics: Some(haptics),
-            _pan_target: Some(pan_target),
+            _press_target: Some(press_target),
+            drag_active: false,
+            drag_start_index: None,
             drag_hover_index: None,
+            drag_moved_slot: false,
+            drag_began_at: None,
+            optimistic_open_index: None,
             buttons: Vec::new(),
             shown: true,
             window,
@@ -838,6 +871,10 @@ impl NativeDrawerBar {
             self.sync_capsule_buttons(pinned.iter().copied(), mtm);
             self.update_more_button(items, &pinned, &menu_items, mtm, true);
             self.more_menu_dirty = false;
+            if !self.drag_active {
+                self.optimistic_open_index = None;
+                self.sync_selection_pill(true, mtm);
+            }
         } else {
             self.sync_capsule_buttons(items.iter(), mtm);
         }
@@ -855,6 +892,10 @@ impl NativeDrawerBar {
         self.sync_capsule_buttons(pinned.iter().copied(), mtm);
         self.update_more_button(items, &pinned, &menu_items, mtm, false);
         self.more_menu_dirty = true;
+        if !self.drag_active {
+            self.optimistic_open_index = None;
+            self.sync_selection_pill(true, mtm);
+        }
 
         if let Some(more_button) = self.more_button.as_ref() {
             if let Some(interaction) = more_button.contextMenuInteraction() {
@@ -889,11 +930,130 @@ impl NativeDrawerBar {
         self.set_items(items);
     }
 
-    pub fn handle_pan(&mut self, pan: &UIPanGestureRecognizer) {
+    pub fn layout_selection_pill(&self) {
+        if !self.bar.floating || self.drag_active {
+            return;
+        }
+        let mtm = self.root.mtm();
+        self.sync_selection_pill(false, mtm);
+    }
+
+    fn slot_rect_in_stack(&self, idx: usize) -> Option<CGRect> {
+        let count = self.buttons.len();
+        if count == 0 || idx >= count {
+            return None;
+        }
+        let stack_bounds = self.stack.bounds();
+        if stack_bounds.size.width <= 0.0 || stack_bounds.size.height <= 0.0 {
+            return None;
+        }
+        let slot_w = stack_bounds.size.width / count as f64;
+        Some(CGRect::new(
+            CGPoint::new(idx as f64 * slot_w, 0.0),
+            CGSize::new(slot_w, stack_bounds.size.height),
+        ))
+    }
+
+    fn slot_rect_in_primary_content(&self, idx: usize) -> Option<CGRect> {
+        let primary_content = self.primary_content.as_ref()?;
+        let slot_rect = self.slot_rect_in_stack(idx)?;
+        Some(primary_content.convertRect_fromView(slot_rect, Some(&self.stack)))
+    }
+
+    fn slot_rect_in_host(&self, idx: usize) -> Option<CGRect> {
+        let slot_rect = self.slot_rect_in_stack(idx)?;
+        Some(self.host.convertRect_fromView(slot_rect, Some(&self.stack)))
+    }
+
+    fn inflated_lens_rect_in_host(&self, center_x_in_stack: f64) -> Option<CGRect> {
+        let count = self.buttons.len();
+        if count == 0 {
+            return None;
+        }
+        let stack_bounds = self.stack.bounds();
+        if stack_bounds.size.width <= 0.0 {
+            return None;
+        }
+        let slot_w = stack_bounds.size.width / count as f64;
+        let lens_w = (slot_w * 1.18).max(56.0);
+        let lens_h = FLOATING_BAR_HEIGHT + 12.0;
+        let min_cx = slot_w * 0.5;
+        let max_cx = (stack_bounds.size.width - slot_w * 0.5).max(min_cx);
+        let center_x = center_x_in_stack.clamp(min_cx, max_cx);
+        let local_rect = CGRect::new(
+            CGPoint::new(
+                center_x - lens_w * 0.5,
+                stack_bounds.size.height * 0.5 - lens_h * 0.5,
+            ),
+            CGSize::new(lens_w, lens_h),
+        );
+        Some(self.host.convertRect_fromView(local_rect, Some(&self.stack)))
+    }
+
+    fn active_pill_index(&self) -> Option<usize> {
+        self.optimistic_open_index
+            .filter(|&idx| idx < self.buttons.len())
+            .or_else(|| self.buttons.iter().position(|b| b.open))
+    }
+
+    fn sync_selection_pill(&self, animated: bool, mtm: MainThreadMarker) {
+        let Some(pill) = self.selection_pill.as_ref() else {
+            return;
+        };
+        let options = UIViewAnimationOptions::AllowUserInteraction
+            | UIViewAnimationOptions::BeginFromCurrentState;
+        if let Some(idx) = self.active_pill_index() {
+            let Some(frame) = self.slot_rect_in_primary_content(idx) else {
+                return;
+            };
+            let was_hidden = pill.isHidden() || pill.alpha() < 0.05;
+            if was_hidden {
+                pill.setFrame(frame);
+                pill.setHidden(false);
+            }
+            if animated {
+                let pill_anim = pill.clone();
+                let anim = RcBlock::new(move || {
+                    if !was_hidden {
+                        pill_anim.setFrame(frame);
+                    }
+                    pill_anim.setAlpha(1.0);
+                });
+                UIView::animateWithDuration_delay_usingSpringWithDamping_initialSpringVelocity_options_animations_completion(
+                    0.26, 0.0, 0.82, 0.0, options, &anim, None, mtm,
+                );
+            } else {
+                pill.setFrame(frame);
+                pill.setAlpha(1.0);
+            }
+        } else if animated {
+            let pill_anim = pill.clone();
+            let anim = RcBlock::new(move || {
+                pill_anim.setAlpha(0.0);
+            });
+            let pill_done = pill.clone();
+            let completion = RcBlock::new(move |_finished: Bool| {
+                if pill_done.alpha() < 0.05 {
+                    pill_done.setHidden(true);
+                }
+            });
+            UIView::animateWithDuration_delay_usingSpringWithDamping_initialSpringVelocity_options_animations_completion(
+                0.2, 0.0, 0.9, 0.0, options, &anim, Some(&*completion), mtm,
+            );
+        } else {
+            pill.setAlpha(0.0);
+            pill.setHidden(true);
+        }
+    }
+
+    pub fn handle_press(&mut self, gesture: &UILongPressGestureRecognizer) {
         if !self.bar.floating || self.buttons.is_empty() {
             return;
         }
-        let Some(drag_lens) = self.drag_lens.as_ref() else {
+        let (Some(drag_lens), Some(selection_pill)) = (
+            self.drag_lens.as_ref().cloned(),
+            self.selection_pill.as_ref().cloned(),
+        ) else {
             return;
         };
         let stack_bounds = self.stack.bounds();
@@ -904,40 +1064,49 @@ impl NativeDrawerBar {
         let mtm = self.root.mtm();
         let count = self.buttons.len();
         let slot_w = stack_bounds.size.width / count as f64;
-        let loc = pan.locationInView(Some(&self.stack));
+        let loc = gesture.locationInView(Some(&self.stack));
         let idx = ((loc.x / slot_w).floor() as isize).clamp(0, count as isize - 1) as usize;
+        let options = UIViewAnimationOptions::AllowUserInteraction
+            | UIViewAnimationOptions::BeginFromCurrentState;
 
-        let lens_w = (slot_w * 1.14).max(52.0);
-        let lens_h = FLOATING_BAR_HEIGHT + 8.0;
-        let min_cx = slot_w * 0.5;
-        let max_cx = (stack_bounds.size.width - slot_w * 0.5).max(min_cx);
-        let center_x = loc.x.clamp(min_cx, max_cx);
-        let local_rect = CGRect::new(
-            CGPoint::new(
-                center_x - lens_w * 0.5,
-                stack_bounds.size.height * 0.5 - lens_h * 0.5,
-            ),
-            CGSize::new(lens_w, lens_h),
-        );
-        let host_rect = self.host.convertRect_fromView(local_rect, Some(&self.stack));
-
-        match pan.state() {
+        match gesture.state() {
             UIGestureRecognizerState::Began => {
+                self.drag_active = true;
+                self.drag_start_index = Some(idx);
+                self.drag_hover_index = Some(idx);
+                self.drag_moved_slot = false;
+                self.drag_began_at = Some(Instant::now());
+                self.optimistic_open_index = None;
                 if let Some(haptics) = self.haptics.as_ref() {
                     haptics.prepare();
                 }
-                self.drag_hover_index = Some(idx);
                 self.apply_drag_highlights(Some(idx), mtm);
-                drag_lens.setFrame(host_rect);
-                drag_lens.setHidden(false);
-                let lens_anim = drag_lens.clone();
-                let anim = RcBlock::new(move || {
-                    lens_anim.setAlpha(1.0);
-                });
-                UIView::animateWithDuration_animations(0.14, &anim, mtm);
+                if let (Some(start_rect), Some(inflated_rect)) = (
+                    self.slot_rect_in_host(idx),
+                    self.inflated_lens_rect_in_host(loc.x),
+                ) {
+                    drag_lens.setFrame(start_rect);
+                    drag_lens.setAlpha(0.35);
+                    drag_lens.setHidden(false);
+                    let lens_anim = drag_lens.clone();
+                    let pill_anim = selection_pill.clone();
+                    let anim = RcBlock::new(move || {
+                        lens_anim.setFrame(inflated_rect);
+                        lens_anim.setAlpha(1.0);
+                        pill_anim.setAlpha(0.0);
+                    });
+                    UIView::animateWithDuration_delay_usingSpringWithDamping_initialSpringVelocity_options_animations_completion(
+                        0.28, 0.0, 0.72, 0.2, options, &anim, None, mtm,
+                    );
+                }
             }
             UIGestureRecognizerState::Changed => {
-                drag_lens.setFrame(host_rect);
+                if self.drag_start_index != Some(idx) {
+                    self.drag_moved_slot = true;
+                }
+                if let Some(inflated_rect) = self.inflated_lens_rect_in_host(loc.x) {
+                    drag_lens.setFrame(inflated_rect);
+                }
                 if self.drag_hover_index != Some(idx) {
                     self.drag_hover_index = Some(idx);
                     if let Some(haptics) = self.haptics.as_ref() {
@@ -947,54 +1116,124 @@ impl NativeDrawerBar {
                 }
             }
             UIGestureRecognizerState::Ended => {
-                let slot_rect = CGRect::new(
-                    CGPoint::new(idx as f64 * slot_w, 0.0),
-                    CGSize::new(slot_w, stack_bounds.size.height),
-                );
-                let end_rect = self.host.convertRect_fromView(slot_rect, Some(&self.stack));
-                let lens_anim = drag_lens.clone();
-                let anim = RcBlock::new(move || {
-                    lens_anim.setFrame(end_rect);
-                    lens_anim.setAlpha(0.0);
-                });
-                let lens_done = drag_lens.clone();
-                let completion = RcBlock::new(move |_finished: Bool| {
-                    if lens_done.alpha() < 0.05 {
-                        lens_done.setHidden(true);
-                    }
-                });
-                UIView::animateWithDuration_animations_completion(
-                    0.18,
-                    &anim,
-                    Some(&*completion),
-                    mtm,
-                );
+                self.drag_active = false;
+                let target_open = self.buttons.get(idx).is_some_and(|b| b.open);
+                let target_id = self.buttons.get(idx).map(|b| b.id.clone());
+                let is_toggle_close = !self.drag_moved_slot
+                    && target_open
+                    && self
+                        .drag_began_at
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(320));
                 self.drag_hover_index = None;
-                self.apply_drag_highlights(None, mtm);
-                if let Some(target) = self.buttons.get(idx) {
-                    if !target.open {
-                        activate(&self.window, &target.id);
+                self.drag_start_index = None;
+                self.drag_began_at = None;
+                self.drag_moved_slot = false;
+
+                if is_toggle_close {
+                    self.optimistic_open_index = None;
+                    if let Some(id) = target_id.as_deref() {
+                        activate(&self.window, id);
+                    }
+                    if let Some(end_rect) = self.slot_rect_in_host(idx) {
+                        let lens_anim = drag_lens.clone();
+                        let pill_anim = selection_pill.clone();
+                        let anim = RcBlock::new(move || {
+                            lens_anim.setFrame(end_rect);
+                            lens_anim.setAlpha(0.0);
+                            pill_anim.setAlpha(0.0);
+                        });
+                        let lens_done = drag_lens.clone();
+                        let pill_done = selection_pill.clone();
+                        let completion = RcBlock::new(move |_finished: Bool| {
+                            if lens_done.alpha() < 0.05 {
+                                lens_done.setHidden(true);
+                            }
+                            if pill_done.alpha() < 0.05 {
+                                pill_done.setHidden(true);
+                            }
+                        });
+                        UIView::animateWithDuration_delay_usingSpringWithDamping_initialSpringVelocity_options_animations_completion(
+                            0.26, 0.0, 0.80, 0.0, options, &anim, Some(&*completion), mtm,
+                        );
+                    }
+                    for drawer in self.buttons.iter() {
+                        drawer.set_drag_highlight(Some(false), mtm);
+                    }
+                } else {
+                    if !target_open {
+                        if let Some(id) = target_id.as_deref() {
+                            activate(&self.window, id);
+                        }
+                    }
+                    self.optimistic_open_index = Some(idx);
+                    if let Some(pill_frame) = self.slot_rect_in_primary_content(idx) {
+                        selection_pill.setFrame(pill_frame);
+                        selection_pill.setAlpha(0.0);
+                        selection_pill.setHidden(false);
+                    }
+                    if let Some(end_rect) = self.slot_rect_in_host(idx) {
+                        let lens_anim = drag_lens.clone();
+                        let pill_anim = selection_pill.clone();
+                        let anim = RcBlock::new(move || {
+                            lens_anim.setFrame(end_rect);
+                            lens_anim.setAlpha(0.0);
+                            pill_anim.setAlpha(1.0);
+                        });
+                        let lens_done = drag_lens.clone();
+                        let completion = RcBlock::new(move |_finished: Bool| {
+                            if lens_done.alpha() < 0.05 {
+                                lens_done.setHidden(true);
+                            }
+                        });
+                        UIView::animateWithDuration_delay_usingSpringWithDamping_initialSpringVelocity_options_animations_completion(
+                            0.34, 0.0, 0.76, 0.0, options, &anim, Some(&*completion), mtm,
+                        );
+                    }
+                    for (i, drawer) in self.buttons.iter().enumerate() {
+                        drawer.set_drag_highlight(Some(i == idx), mtm);
                     }
                 }
             }
             UIGestureRecognizerState::Cancelled | UIGestureRecognizerState::Failed => {
+                self.drag_active = false;
+                self.drag_hover_index = None;
+                self.drag_start_index = None;
+                self.drag_began_at = None;
+                self.drag_moved_slot = false;
+                let restore_idx = self.buttons.iter().position(|b| b.open);
+                if let Some(r_idx) = restore_idx {
+                    if let Some(pill_frame) = self.slot_rect_in_primary_content(r_idx) {
+                        selection_pill.setFrame(pill_frame);
+                        selection_pill.setAlpha(0.0);
+                        selection_pill.setHidden(false);
+                    }
+                }
+                let shrink_rect = restore_idx
+                    .and_then(|r| self.slot_rect_in_host(r))
+                    .or_else(|| self.slot_rect_in_host(idx));
+                let target_pill_alpha = if restore_idx.is_some() { 1.0 } else { 0.0 };
                 let lens_anim = drag_lens.clone();
+                let pill_anim = selection_pill.clone();
                 let anim = RcBlock::new(move || {
+                    if let Some(rect) = shrink_rect {
+                        lens_anim.setFrame(rect);
+                    }
                     lens_anim.setAlpha(0.0);
+                    pill_anim.setAlpha(target_pill_alpha);
                 });
                 let lens_done = drag_lens.clone();
+                let pill_done = selection_pill.clone();
                 let completion = RcBlock::new(move |_finished: Bool| {
                     if lens_done.alpha() < 0.05 {
                         lens_done.setHidden(true);
                     }
+                    if pill_done.alpha() < 0.05 {
+                        pill_done.setHidden(true);
+                    }
                 });
-                UIView::animateWithDuration_animations_completion(
-                    0.16,
-                    &anim,
-                    Some(&*completion),
-                    mtm,
+                UIView::animateWithDuration_delay_usingSpringWithDamping_initialSpringVelocity_options_animations_completion(
+                    0.26, 0.0, 0.80, 0.0, options, &anim, Some(&*completion), mtm,
                 );
-                self.drag_hover_index = None;
                 self.apply_drag_highlights(None, mtm);
             }
             _ => {}
@@ -1003,7 +1242,7 @@ impl NativeDrawerBar {
 
     fn apply_drag_highlights(&self, hover_idx: Option<usize>, mtm: MainThreadMarker) {
         for (i, drawer) in self.buttons.iter().enumerate() {
-            drawer.set_drag_highlight(hover_idx == Some(i), mtm);
+            drawer.set_drag_highlight(hover_idx.map(|h| h == i), mtm);
         }
     }
 
@@ -1029,7 +1268,7 @@ impl NativeDrawerBar {
             }
         }
         for (drawer, bar_item) in self.buttons.iter_mut().zip(items) {
-            drawer.present(bar_item, mtm);
+            drawer.present(bar_item, self.bar.floating, mtm);
         }
     }
 
@@ -1159,6 +1398,10 @@ impl NativeDrawerBar {
             if let Some(drag_lens) = self.drag_lens.as_ref() {
                 drag_lens.setHidden(true);
                 drag_lens.setAlpha(0.0);
+            }
+            if let Some(selection_pill) = self.selection_pill.as_ref() {
+                selection_pill.setHidden(true);
+                selection_pill.setAlpha(0.0);
             }
         }
     }
@@ -1351,6 +1594,7 @@ struct DrawerButton {
     id: String,
     button: Retained<UIButton>,
     image: Option<Retained<UIImage>>,
+    floating: bool,
     open: bool,
     alert: bool,
     mark: Option<DrawerBarMark>,
@@ -1388,6 +1632,7 @@ impl DrawerButton {
             id: id.to_owned(),
             button,
             image: None,
+            floating: false,
             open: false,
             alert: false,
             mark: None,
@@ -1395,13 +1640,20 @@ impl DrawerButton {
         }
     }
 
-    fn present(&mut self, bar_item: &BarItem, mtm: MainThreadMarker) {
+    fn present(&mut self, bar_item: &BarItem, floating: bool, mtm: MainThreadMarker) {
         let title = NSString::from_str(display_title(&bar_item.item));
         self.image = Some(bar_item.image.clone());
+        self.floating = floating;
         self.open = bar_item.item.open;
         self.alert = bar_item.item.mark == Some(DrawerBarMark::Alert);
-        self.button
-            .setConfiguration(Some(&configuration(bar_item, mtm)));
+        self.button.setConfiguration(Some(&configuration_for_state(
+            &bar_item.image,
+            self.floating,
+            self.open,
+            self.alert,
+            None,
+            mtm,
+        )));
         self.button.setSelected(bar_item.item.open);
         self.button.setAccessibilityLabel(Some(&title), mtm);
         self.button.setLargeContentTitle(Some(&title));
@@ -1430,15 +1682,16 @@ impl DrawerButton {
         }
     }
 
-    fn set_drag_highlight(&self, highlighted: bool, mtm: MainThreadMarker) {
+    fn set_drag_highlight(&self, active_override: Option<bool>, mtm: MainThreadMarker) {
         let Some(image) = self.image.as_ref() else {
             return;
         };
         self.button.setConfiguration(Some(&configuration_for_state(
             image,
+            self.floating,
             self.open,
             self.alert,
-            highlighted,
+            active_override,
             mtm,
         )));
     }
@@ -1471,25 +1724,17 @@ fn apply_selected_glass_pill(configuration: &UIButtonConfiguration, mtm: MainThr
     configuration.setBackground(&bg);
 }
 
-fn configuration(bar_item: &BarItem, mtm: MainThreadMarker) -> Retained<UIButtonConfiguration> {
-    configuration_for_state(
-        &bar_item.image,
-        bar_item.item.open,
-        bar_item.item.mark == Some(DrawerBarMark::Alert),
-        false,
-        mtm,
-    )
-}
-
 fn configuration_for_state(
     image: &UIImage,
+    floating: bool,
     open: bool,
     alert: bool,
-    drag_highlighted: bool,
+    active_override: Option<bool>,
     mtm: MainThreadMarker,
 ) -> Retained<UIButtonConfiguration> {
     let configuration = UIButtonConfiguration::plainButtonConfiguration(mtm);
-    if open && !drag_highlighted {
+    let is_active = active_override.unwrap_or(open);
+    if !floating && open && active_override.is_none() {
         apply_selected_glass_pill(&configuration, mtm);
     }
     configuration.setImage(Some(image));
@@ -1502,7 +1747,7 @@ fn configuration_for_state(
     configuration.setCornerStyle(UIButtonConfigurationCornerStyle::Capsule);
     if alert {
         configuration.setBaseForegroundColor(Some(&UIColor::systemRedColor()));
-    } else if open || drag_highlighted {
+    } else if is_active {
         configuration.setBaseForegroundColor(Some(&UIColor::systemBlueColor()));
     } else {
         configuration.setBaseForegroundColor(Some(&UIColor::labelColor()));
