@@ -718,6 +718,39 @@ pub(super) fn on_drawer_bar_press(gesture: &UILongPressGestureRecognizer) {
     });
 }
 
+pub(super) fn toggle_top_bar_expanded() {
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            if let Some(bar) = host.ivars().drawer_bar.borrow_mut().as_mut() {
+                bar.toggle_collapsible_expanded();
+            }
+        }
+    });
+}
+
+pub(super) fn toggle_top_bar_collapsible_mode() {
+    let next = !super::ios_drawer_bar::is_collapsible_mode();
+    super::ios_drawer_bar::set_collapsible_mode(next);
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            let items = host.ivars().drawer_bar_items.borrow();
+            if let Some(bar) = host.ivars().drawer_bar.borrow_mut().as_mut() {
+                bar.set_collapsible_mode(next, &items);
+            }
+        }
+    });
+}
+
+pub(super) fn layout_top_bar_selection_pill() {
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            if let Some(bar) = host.ivars().drawer_bar.borrow().as_ref() {
+                bar.layout_selection_pill();
+            }
+        }
+    });
+}
+
 pub(super) fn close_open_more_drawer() {
     MAIN_HOST.with(|slot| {
         if let Some(host) = slot.borrow().as_ref() {
