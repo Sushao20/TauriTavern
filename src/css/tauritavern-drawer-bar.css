@@ -42,13 +42,13 @@
 }
 
 :root[data-tt-native-input="true"] #form_sheld {
-    padding-bottom: 68px;
+    padding-bottom: 76px;
     background: transparent;
     border-top-color: transparent;
 }
 
 :root[data-tt-native-input="true"] #chat {
-    padding-bottom: 76px;
+    padding-bottom: 84px;
 }
 
 /* Keep SillyTavern error/info toasts below the floating native top bar and above the bottom input island. */
@@ -57,5 +57,5 @@
 }
 
 :root[data-tt-native-input="true"] > body > #toast-container:is(.toast-bottom-center, .toast-bottom-full-width, .toast-bottom-left, .toast-bottom-right) {
-    margin-bottom: 72px;
+    margin-bottom: 80px;
 }

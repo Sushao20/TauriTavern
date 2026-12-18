@@ -279,6 +279,9 @@ impl WindowHost {
             if let Some(bar) = slot.as_mut() {
                 bar.set_shown(false);
             }
+            if let Some(input) = self.ivars().input_bar.borrow_mut().as_mut() {
+                input.set_host_enabled(false);
+            }
             return;
         };
         if let Some(stale) = slot.take_if(|bar| bar.system_bar() != system_bar) {
@@ -296,11 +299,16 @@ impl WindowHost {
         }
         if system_bar.floating {
             let mut input_slot = self.ivars().input_bar.borrow_mut();
-            if input_slot.is_none() {
-                let input = NativeInputBar::install(self, self.ivars().window.clone());
-                input.set_status_bar_style(self.ivars().status_bar_style.get());
-                *input_slot = Some(input);
+            match input_slot.as_mut() {
+                Some(input) => input.set_host_enabled(true),
+                None => {
+                    let input = NativeInputBar::install(self, self.ivars().window.clone());
+                    input.set_status_bar_style(self.ivars().status_bar_style.get());
+                    *input_slot = Some(input);
+                }
             }
+        } else if let Some(input) = self.ivars().input_bar.borrow_mut().as_mut() {
+            input.set_host_enabled(false);
         }
     }
 
@@ -615,6 +623,47 @@ pub(super) fn toggle_pinned_drawer_id(id: String) {
 pub(super) fn reset_pinned_drawer_ids() {
     super::ios_drawer_bar::reset_pinned_ids();
     refresh_drawer_bar_from_host();
+}
+
+pub(super) fn close_open_more_drawer() {
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            if let Some(bar) = host.ivars().drawer_bar.borrow().as_ref() {
+                bar.close_open_more_drawer();
+            }
+        }
+    });
+}
+
+pub(super) fn set_liquid_glass_enabled_sync(enabled: bool) {
+    super::ios_drawer_bar::set_liquid_glass_enabled(enabled);
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            host.setNeedsLayout();
+            host.publish_window();
+        }
+    });
+}
+
+pub(super) async fn get_liquid_glass_enabled(app: &AppHandle) -> Result<Option<bool>, DomainError> {
+    with_host(app, |_host| {
+        Ok(super::ios_drawer_bar::is_liquid_glass_supported()
+            .then(super::ios_drawer_bar::is_liquid_glass_enabled))
+    })
+    .await
+}
+
+pub(super) async fn set_liquid_glass_enabled(
+    app: &AppHandle,
+    enabled: bool,
+) -> Result<bool, DomainError> {
+    with_host(app, move |host| {
+        super::ios_drawer_bar::set_liquid_glass_enabled(enabled);
+        host.setNeedsLayout();
+        host.publish_window();
+        Ok(super::ios_drawer_bar::is_liquid_glass_enabled())
+    })
+    .await
 }
 
 fn refresh_drawer_bar_from_host() {

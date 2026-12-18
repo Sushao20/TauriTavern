@@ -1,13 +1,12 @@
 //! Native iOS 26+ Liquid Glass 4-state bottom input island with collapsible wand submenu.
-use std::f64::consts::FRAC_PI_4;
 use std::ptr::NonNull;
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_core_foundation::{CGAffineTransform, CGRect, CGSize};
+use objc2::runtime::{NSObject, ProtocolObject};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSArray, NSObjectProtocol, NSString, NSUserDefaults};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIAction, UIButton, UIButtonConfiguration,
@@ -26,11 +25,11 @@ use tt_domain::errors::DomainError;
 const WAND_PIN_PREF_KEY: &str = "tt.ios.input_bar.pin_wand";
 const INPUT_SIDE_MARGIN: f64 = 12.0;
 const INPUT_BOTTOM_GAP: f64 = 8.0;
-const CAPSULE_MAX_RADIUS: f64 = 24.0;
-const ACTION_BTN_SIZE: f64 = 36.0;
-const SYMBOL_POINT_SIZE: f64 = 17.0;
-const SINGLE_TEXT_HEIGHT: f64 = 34.0;
-const MAX_TEXT_HEIGHT: f64 = 116.0;
+const CAPSULE_MAX_RADIUS: f64 = 27.0;
+const ACTION_BTN_SIZE: f64 = 42.0;
+const SYMBOL_POINT_SIZE: f64 = 19.5;
+const SINGLE_TEXT_HEIGHT: f64 = 38.0;
+const MAX_TEXT_HEIGHT: f64 = 128.0;
 
 fn load_wand_pinned() -> bool {
     let defaults = NSUserDefaults::standardUserDefaults();
@@ -45,101 +44,6 @@ fn save_wand_pinned(pinned: bool) {
 fn system_image(name: &str) -> Result<Retained<UIImage>, DomainError> {
     UIImage::systemImageNamed(&NSString::from_str(name))
         .ok_or_else(|| DomainError::InternalError(format!("SF Symbol {name} is unavailable")))
-}
-
-fn rotation_transform(angle_radians: f64) -> CGAffineTransform {
-    let (sin_a, cos_a) = angle_radians.sin_cos();
-    CGAffineTransform {
-        a: cos_a,
-        b: sin_a,
-        c: -sin_a,
-        d: cos_a,
-        tx: 0.0,
-        ty: 0.0,
-    }
-}
-
-fn identity_transform() -> CGAffineTransform {
-    CGAffineTransform {
-        a: 1.0,
-        b: 0.0,
-        c: 0.0,
-        d: 1.0,
-        tx: 0.0,
-        ty: 0.0,
-    }
-}
-
-define_class!(
-    #[unsafe(super(UIButton))]
-    #[thread_kind = MainThreadOnly]
-    #[ivars = ()]
-    struct PlusMenuButton;
-
-    unsafe impl NSObjectProtocol for PlusMenuButton {}
-
-    impl PlusMenuButton {
-        #[unsafe(method(contextMenuInteraction:willDisplayMenuForConfiguration:animator:))]
-        fn will_display_menu(
-            &self,
-            interaction: Option<&AnyObject>,
-            configuration: Option<&AnyObject>,
-            animator: Option<&AnyObject>,
-        ) {
-            let selector = sel!(contextMenuInteraction:willDisplayMenuForConfiguration:animator:);
-            if UIButton::class().instance_method(selector).is_some() {
-                let _: () = unsafe {
-                    msg_send![
-                        super(self),
-                        contextMenuInteraction: interaction,
-                        willDisplayMenuForConfiguration: configuration,
-                        animator: animator
-                    ]
-                };
-            }
-            if let Some(image_view) = self.imageView() {
-                let mtm = self.mtm();
-                let anim = RcBlock::new(move || {
-                    image_view.setTransform(rotation_transform(FRAC_PI_4));
-                });
-                UIView::animateWithDuration_animations(0.2, &anim, mtm);
-            }
-        }
-
-        #[unsafe(method(contextMenuInteraction:willEndForConfiguration:animator:))]
-        fn will_end_menu(
-            &self,
-            interaction: Option<&AnyObject>,
-            configuration: Option<&AnyObject>,
-            animator: Option<&AnyObject>,
-        ) {
-            let selector = sel!(contextMenuInteraction:willEndForConfiguration:animator:);
-            if UIButton::class().instance_method(selector).is_some() {
-                let _: () = unsafe {
-                    msg_send![
-                        super(self),
-                        contextMenuInteraction: interaction,
-                        willEndForConfiguration: configuration,
-                        animator: animator
-                    ]
-                };
-            }
-            if let Some(image_view) = self.imageView() {
-                let mtm = self.mtm();
-                let anim = RcBlock::new(move || {
-                    image_view.setTransform(identity_transform());
-                });
-                UIView::animateWithDuration_animations(0.2, &anim, mtm);
-            }
-        }
-    }
-);
-
-impl PlusMenuButton {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let allocated = Self::alloc(mtm).set_ivars(());
-        unsafe { msg_send![super(allocated), initWithFrame: CGRect::ZERO] }
-    }
 }
 
 define_class!(
@@ -177,8 +81,8 @@ enum ActionButtonVisual {
 }
 
 pub(super) struct NativeInputBar {
-    capsule: Retained<UIVisualEffectView>,
-    plus_button: Retained<PlusMenuButton>,
+    root_view: Retained<UIView>,
+    menu_button: Retained<UIButton>,
     wand_button: Retained<UIButton>,
     text_view: Retained<UITextView>,
     placeholder_label: Retained<UILabel>,
@@ -190,6 +94,7 @@ pub(super) struct NativeInputBar {
     expanded: bool,
     generating: bool,
     visible: bool,
+    host_enabled: bool,
     wand_pinned: bool,
     wand_items: Vec<NativeWandMenuItem>,
     action_visual: ActionButtonVisual,
@@ -203,53 +108,90 @@ impl NativeInputBar {
         let safe = host.safeAreaLayoutGuide();
         let keyboard = host.keyboardLayoutGuide();
 
-        let glass = UIGlassEffect::effectWithStyle(UIGlassEffectStyle::Regular, mtm);
-        glass.setInteractive(true);
-        let capsule =
-            UIVisualEffectView::initWithEffect(UIVisualEffectView::alloc(mtm), Some(&glass));
-        capsule.setCornerConfiguration(&UICornerConfiguration::capsuleConfigurationWithMaximumRadius(
-            CAPSULE_MAX_RADIUS,
-        ));
-        capsule.setTranslatesAutoresizingMaskIntoConstraints(false);
-        host.addSubview(&capsule);
+        let root_view = UIView::new(mtm);
+        root_view.setTranslatesAutoresizingMaskIntoConstraints(false);
+        host.addSubview(&root_view);
 
         NSLayoutConstraint::activateConstraints(
             &NSArray::from_retained_slice(&[
-                capsule
+                root_view
                     .leadingAnchor()
                     .constraintEqualToAnchor_constant(&safe.leadingAnchor(), INPUT_SIDE_MARGIN),
-                capsule
+                root_view
                     .trailingAnchor()
                     .constraintEqualToAnchor_constant(&safe.trailingAnchor(), -INPUT_SIDE_MARGIN),
-                capsule
+                root_view
                     .bottomAnchor()
                     .constraintEqualToAnchor_constant(&keyboard.topAnchor(), -INPUT_BOTTOM_GAP),
             ]),
             mtm,
         );
 
-        let content = capsule.contentView();
+        // Background non-interactive glass capsule so button menus pop out instead of morphing the whole bar.
+        let glass = UIGlassEffect::effectWithStyle(UIGlassEffectStyle::Regular, mtm);
+        glass.setInteractive(false);
+        let capsule =
+            UIVisualEffectView::initWithEffect(UIVisualEffectView::alloc(mtm), Some(&glass));
+        capsule.setCornerConfiguration(&UICornerConfiguration::capsuleConfigurationWithMaximumRadius(
+            CAPSULE_MAX_RADIUS,
+        ));
+        capsule.setTranslatesAutoresizingMaskIntoConstraints(false);
+        capsule.setUserInteractionEnabled(false);
+        root_view.addSubview(&capsule);
 
-        // Left action stack: "+" menu button + optional pinned wand button.
+        let content = UIView::new(mtm);
+        content.setTranslatesAutoresizingMaskIntoConstraints(false);
+        root_view.addSubview(&content);
+
+        NSLayoutConstraint::activateConstraints(
+            &NSArray::from_retained_slice(&[
+                capsule
+                    .topAnchor()
+                    .constraintEqualToAnchor(&root_view.topAnchor()),
+                capsule
+                    .bottomAnchor()
+                    .constraintEqualToAnchor(&root_view.bottomAnchor()),
+                capsule
+                    .leadingAnchor()
+                    .constraintEqualToAnchor(&root_view.leadingAnchor()),
+                capsule
+                    .trailingAnchor()
+                    .constraintEqualToAnchor(&root_view.trailingAnchor()),
+                content
+                    .topAnchor()
+                    .constraintEqualToAnchor(&root_view.topAnchor()),
+                content
+                    .bottomAnchor()
+                    .constraintEqualToAnchor(&root_view.bottomAnchor()),
+                content
+                    .leadingAnchor()
+                    .constraintEqualToAnchor(&root_view.leadingAnchor()),
+                content
+                    .trailingAnchor()
+                    .constraintEqualToAnchor(&root_view.trailingAnchor()),
+            ]),
+            mtm,
+        );
+
+        // Left action stack: ST 3-bar menu button + optional pinned wand button.
         let wand_pinned = load_wand_pinned();
-        let plus_button = PlusMenuButton::new(mtm);
-        let plus_config = UIButtonConfiguration::plainButtonConfiguration(mtm);
-        if let Ok(plus_img) = system_image("plus") {
-            plus_config.setImage(Some(&plus_img));
+        let menu_config = UIButtonConfiguration::plainButtonConfiguration(mtm);
+        if let Ok(menu_img) = system_image("line.3.horizontal") {
+            menu_config.setImage(Some(&menu_img));
         }
-        plus_config.setPreferredSymbolConfigurationForImage(Some(
+        menu_config.setPreferredSymbolConfigurationForImage(Some(
             &UIImageSymbolConfiguration::configurationWithPointSize_weight(
                 SYMBOL_POINT_SIZE,
                 UIImageSymbolWeight::Medium,
             ),
         ));
-        plus_config.setCornerStyle(UIButtonConfigurationCornerStyle::Capsule);
-        plus_config.setBaseForegroundColor(Some(&UIColor::labelColor()));
-        plus_button.setConfiguration(Some(&plus_config));
-        plus_button.setShowsMenuAsPrimaryAction(true);
-        plus_button.setPreferredMenuElementOrder(UIContextMenuConfigurationElementOrder::Fixed);
-        plus_button.setTranslatesAutoresizingMaskIntoConstraints(false);
-        plus_button.setAccessibilityLabel(Some(&NSString::from_str("聊天选项与扩展工具")), mtm);
+        menu_config.setCornerStyle(UIButtonConfigurationCornerStyle::Capsule);
+        menu_config.setBaseForegroundColor(Some(&UIColor::labelColor()));
+        let menu_button = UIButton::buttonWithConfiguration_primaryAction(&menu_config, None);
+        menu_button.setShowsMenuAsPrimaryAction(true);
+        menu_button.setPreferredMenuElementOrder(UIContextMenuConfigurationElementOrder::Fixed);
+        menu_button.setTranslatesAutoresizingMaskIntoConstraints(false);
+        menu_button.setAccessibilityLabel(Some(&NSString::from_str("选项与扩展")), mtm);
 
         let wand_config = UIButtonConfiguration::plainButtonConfiguration(mtm);
         if let Ok(wand_img) = system_image("wand.and.stars") {
@@ -268,7 +210,7 @@ impl NativeInputBar {
         wand_button.setPreferredMenuElementOrder(UIContextMenuConfigurationElementOrder::Fixed);
         wand_button.setTranslatesAutoresizingMaskIntoConstraints(false);
         wand_button.setHidden(!wand_pinned);
-        wand_button.setAccessibilityLabel(Some(&NSString::from_str("魔棒扩展菜单")), mtm);
+        wand_button.setAccessibilityLabel(Some(&NSString::from_str("扩展")), mtm);
 
         let left_stack =
             UIStackView::initWithArrangedSubviews(UIStackView::alloc(mtm), &NSArray::new());
@@ -277,7 +219,7 @@ impl NativeInputBar {
         left_stack.setDistribution(UIStackViewDistribution::Fill);
         left_stack.setSpacing(4.0);
         left_stack.setTranslatesAutoresizingMaskIntoConstraints(false);
-        left_stack.addArrangedSubview(&plus_button);
+        left_stack.addArrangedSubview(&menu_button);
         left_stack.addArrangedSubview(&wand_button);
         content.addSubview(&left_stack);
 
@@ -285,14 +227,14 @@ impl NativeInputBar {
         let text_view = UITextView::new(mtm);
         text_view.setTranslatesAutoresizingMaskIntoConstraints(false);
         text_view.setBackgroundColor(Some(&UIColor::clearColor()));
-        let font = UIFont::systemFontOfSize(15.0);
+        let font = UIFont::systemFontOfSize(16.0);
         text_view.setFont(Some(&font));
         text_view.setTextColor(Some(&UIColor::labelColor()));
         text_view.setTextContainerInset(UIEdgeInsets {
-            top: 7.0,
-            left: 2.0,
-            bottom: 7.0,
-            right: 2.0,
+            top: 8.0,
+            left: 4.0,
+            bottom: 8.0,
+            right: 4.0,
         });
         text_view.setScrollEnabled(false);
         let delegate = InputTextDelegate::new(mtm);
@@ -337,10 +279,10 @@ impl NativeInputBar {
 
         NSLayoutConstraint::activateConstraints(
             &NSArray::from_retained_slice(&[
-                plus_button
+                menu_button
                     .widthAnchor()
                     .constraintEqualToConstant(ACTION_BTN_SIZE),
-                plus_button
+                menu_button
                     .heightAnchor()
                     .constraintEqualToConstant(ACTION_BTN_SIZE),
                 wand_button
@@ -357,13 +299,13 @@ impl NativeInputBar {
                     .constraintEqualToConstant(ACTION_BTN_SIZE),
                 placeholder_label
                     .leadingAnchor()
-                    .constraintEqualToAnchor_constant(&text_view.leadingAnchor(), 7.0),
+                    .constraintEqualToAnchor_constant(&text_view.leadingAnchor(), 9.0),
                 placeholder_label
                     .trailingAnchor()
                     .constraintLessThanOrEqualToAnchor_constant(&text_view.trailingAnchor(), -6.0),
                 placeholder_label
                     .topAnchor()
-                    .constraintEqualToAnchor_constant(&text_view.topAnchor(), 7.0),
+                    .constraintEqualToAnchor_constant(&text_view.topAnchor(), 8.0),
                 text_height_constraint.clone(),
             ]),
             mtm,
@@ -390,10 +332,10 @@ impl NativeInputBar {
                 .constraintEqualToAnchor_constant(&action_button.leadingAnchor(), -4.0),
             text_view
                 .topAnchor()
-                .constraintEqualToAnchor_constant(&content.topAnchor(), 7.0),
+                .constraintEqualToAnchor_constant(&content.topAnchor(), 8.0),
             text_view
                 .bottomAnchor()
-                .constraintEqualToAnchor_constant(&content.bottomAnchor(), -7.0),
+                .constraintEqualToAnchor_constant(&content.bottomAnchor(), -8.0),
         ]);
 
         let expanded_constraints = NSArray::from_retained_slice(&[
@@ -426,8 +368,8 @@ impl NativeInputBar {
         NSLayoutConstraint::activateConstraints(&single_constraints, mtm);
 
         let bar = Self {
-            capsule,
-            plus_button,
+            root_view,
+            menu_button,
             wand_button,
             text_view,
             placeholder_label,
@@ -439,6 +381,7 @@ impl NativeInputBar {
             expanded: false,
             generating: false,
             visible: true,
+            host_enabled: true,
             wand_pinned,
             wand_items: Vec::new(),
             action_visual: ActionButtonVisual::ContinueRightArrow,
@@ -456,7 +399,15 @@ impl NativeInputBar {
             UIStatusBarStyle::LightContent => UIUserInterfaceStyle::Dark,
             _ => UIUserInterfaceStyle::Unspecified,
         };
-        self.capsule.setOverrideUserInterfaceStyle(interface_style);
+        self.root_view.setOverrideUserInterfaceStyle(interface_style);
+    }
+
+    pub fn set_host_enabled(&mut self, enabled: bool) {
+        if self.host_enabled == enabled {
+            return;
+        }
+        self.host_enabled = enabled;
+        self.update_visibility();
     }
 
     pub fn apply_state(&mut self, state: NativeInputBarState) {
@@ -526,7 +477,7 @@ impl NativeInputBar {
     }
 
     fn update_layout_for_text(&mut self, text: &str) {
-        let mtm = self.capsule.mtm();
+        let mtm = self.root_view.mtm();
         self.placeholder_label.setHidden(!text.is_empty());
 
         // Rule: once expanded into the 2-row card, NEVER shrink back until completely empty.
@@ -567,12 +518,12 @@ impl NativeInputBar {
         }
 
         if self.expanded {
-            let avail_width = (self.capsule.bounds().size.width - 24.0).max(240.0);
+            let avail_width = (self.root_view.bounds().size.width - 24.0).max(240.0);
             let needed = self
                 .text_view
                 .sizeThatFits(CGSize::new(avail_width, f64::MAX))
                 .height;
-            let clamped = needed.clamp(38.0, MAX_TEXT_HEIGHT);
+            let clamped = needed.clamp(40.0, MAX_TEXT_HEIGHT);
             self.text_height_constraint.setConstant(clamped);
             self.text_view.setScrollEnabled(needed > MAX_TEXT_HEIGHT);
         } else {
@@ -580,7 +531,7 @@ impl NativeInputBar {
             self.text_view.setScrollEnabled(false);
         }
 
-        if let Some(superview) = self.capsule.superview() {
+        if let Some(superview) = self.root_view.superview() {
             let anim = RcBlock::new(move || {
                 superview.layoutIfNeeded();
             });
@@ -601,11 +552,11 @@ impl NativeInputBar {
             return;
         }
         self.action_visual = next_visual;
-        let mtm = self.capsule.mtm();
+        let mtm = self.root_view.mtm();
         let config = action_button_configuration(next_visual, mtm);
         self.action_button.setConfiguration(Some(&config));
         let label = match next_visual {
-            ActionButtonVisual::ContinueRightArrow => "AI 续写",
+            ActionButtonVisual::ContinueRightArrow => "继续",
             ActionButtonVisual::SendUpArrow => "发送消息",
             ActionButtonVisual::StopGenerating => "停止生成",
         };
@@ -614,9 +565,9 @@ impl NativeInputBar {
     }
 
     fn rebuild_menus(&self) {
-        let mtm = self.capsule.mtm();
+        let mtm = self.root_view.mtm();
         let menu = build_plus_menu(&self.wand_items, self.wand_pinned, &self.window, mtm);
-        self.plus_button.setMenu(Some(&menu));
+        self.menu_button.setMenu(Some(&menu));
         let wand_children =
             build_wand_menu_children(&self.wand_items, self.wand_pinned, &self.window, mtm);
         let wand_menu = UIMenu::menuWithChildren(&NSArray::from_retained_slice(&wand_children), mtm);
@@ -624,7 +575,7 @@ impl NativeInputBar {
     }
 
     fn update_visibility(&self) {
-        self.capsule.setHidden(!self.visible);
+        self.root_view.setHidden(!self.host_enabled || !self.visible);
     }
 }
 
@@ -825,7 +776,7 @@ fn build_plus_menu(
         None,
         UIMenuOptions::DisplayInline,
         &NSArray::from_retained_slice(&[
-            menu_action("添加附件 / 发图", "paperclip", "attach", false, window, mtm),
+            menu_action("附加文件", "paperclip", "attach", false, window, mtm),
             menu_action("作者注释", "note.text", "author_note", false, window, mtm),
             menu_action("保存检查点", "flag", "bookmark", false, window, mtm),
         ]),
@@ -838,9 +789,9 @@ fn build_plus_menu(
         None,
         UIMenuOptions::DisplayInline,
         &NSArray::from_retained_slice(&[
-            menu_action("重生成", "arrow.clockwise", "regenerate", false, window, mtm),
-            menu_action("AI 续写", "arrow.right", "continue", false, window, mtm),
-            menu_action("AI 代写", "person.fill.questionmark", "impersonate", false, window, mtm),
+            menu_action("重新生成", "arrow.clockwise", "regenerate", false, window, mtm),
+            menu_action("继续", "arrow.right", "continue", false, window, mtm),
+            menu_action("AI 帮答", "person.fill.questionmark", "impersonate", false, window, mtm),
             menu_action("删除消息", "trash", "delete", true, window, mtm),
         ]),
         mtm,
@@ -852,17 +803,17 @@ fn build_plus_menu(
         None,
         UIMenuOptions::DisplayInline,
         &NSArray::from_retained_slice(&[
-            menu_action("开始新对话", "square.and.pencil", "new_chat", false, window, mtm),
-            menu_action("管理聊天记录", "bubble.left.and.bubble.right", "manage_chats", false, window, mtm),
+            menu_action("开始新聊天", "square.and.pencil", "new_chat", false, window, mtm),
+            menu_action("管理聊天文件", "bubble.left.and.bubble.right", "manage_chats", false, window, mtm),
         ]),
         mtm,
     );
 
-    // Bottommost submenu: "魔棒 · 扩展工具 >" directly listing extension items (Apple Notes chevron style).
+    // Bottommost submenu: "扩展 >" directly listing extension items (Apple Notes chevron style).
     let wand_icon = system_image("wand.and.stars").ok();
     let wand_children = build_wand_menu_children(wand_items, wand_pinned, window, mtm);
     let wand_submenu = UIMenu::menuWithTitle_image_identifier_options_children(
-        &NSString::from_str("魔棒 · 扩展工具"),
+        &NSString::from_str("扩展"),
         wand_icon.as_deref(),
         None,
         UIMenuOptions::empty(),

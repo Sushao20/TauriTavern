@@ -33,6 +33,23 @@ pub async fn set_input_bar_state(
 }
 
 #[tauri::command]
+pub async fn get_liquid_glass_enabled(app: AppHandle) -> Result<Option<bool>, CommandError> {
+    window_layout::get_liquid_glass_enabled(&app)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn set_liquid_glass_enabled(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<bool, CommandError> {
+    window_layout::set_liquid_glass_enabled(&app, enabled)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn capture_content_viewport(
     webview: tauri::Webview,
 ) -> Result<tauri::ipc::Response, CommandError> {

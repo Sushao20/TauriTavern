@@ -42,12 +42,27 @@ const VERTICAL_BAR_EDGE_UNSPECIFIED: NSInteger = 0;
 
 const MAX_PINNED_BUTTONS: usize = 4;
 const PINNED_IDS_PREF_KEY: &str = "tt.ios.drawer_bar.pinned_ids";
+const LIQUID_GLASS_DISABLED_PREF_KEY: &str = "tt.ios.liquid_glass.disabled";
 const DEFAULT_PINNED_IDS: [&str; 4] = [
     "ai-config-button",
     "sys-settings-button",
     "WI-SP-button",
     "rightNavHolder",
 ];
+
+pub(super) fn is_liquid_glass_supported() -> bool {
+    available!(ios = 26.0)
+}
+
+pub(super) fn is_liquid_glass_enabled() -> bool {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    !defaults.boolForKey(&NSString::from_str(LIQUID_GLASS_DISABLED_PREF_KEY))
+}
+
+pub(super) fn set_liquid_glass_enabled(enabled: bool) {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    defaults.setBool_forKey(!enabled, &NSString::from_str(LIQUID_GLASS_DISABLED_PREF_KEY));
+}
 
 /// A bar region the system lays out beside the content, or a floating iOS 26+ Liquid Glass bar.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,6 +75,9 @@ impl SystemBar {
     /// Where the host draws the drawers: the system's vertical/top bar region on iOS 27.1+,
     /// or a floating top Liquid Glass dual-island bar on iOS 26.0+.
     pub fn hosting_drawers(host: &UIView) -> Option<Self> {
+        if !is_liquid_glass_enabled() {
+            return None;
+        }
         if available!(ios = 27.1) {
             if let Some(bar) =
                 Self::vertical(host).or_else(|| Self::beside_content(host, DrawerBarEdge::Top))
@@ -306,20 +324,31 @@ fn render_cubes_icon() -> Retained<UIImage> {
 
 fn display_title(item: &DrawerBarItem) -> &str {
     let trimmed = item.title.trim();
-    if !trimmed.is_empty() {
-        return trimmed;
+    if trimmed.is_empty() {
+        return match item.id.as_str() {
+            "ai-config-button" => "AI响应配置",
+            "sys-settings-button" => "API连接",
+            "advanced-formatting-button" => "AI回复格式化",
+            "WI-SP-button" => "世界信息",
+            "user-settings-button" => "用户设置",
+            "backgrounds-button" => "更改背景图片",
+            "extensions-settings-button" => "扩展",
+            "persona-management-button" => "用户设定管理",
+            "rightNavHolder" => "角色管理",
+            _ => "扩展功能",
+        };
     }
-    match item.id.as_str() {
-        "ai-config-button" => "AI 预设",
-        "sys-settings-button" => "API 连接",
-        "advanced-formatting-button" => "高级格式化",
-        "WI-SP-button" => "世界书",
-        "user-settings-button" => "用户设置",
-        "backgrounds-button" => "背景壁纸",
-        "extensions-settings-button" => "扩展插件",
-        "persona-management-button" => "角色人设",
-        "rightNavHolder" => "角色管理",
-        _ => "扩展功能",
+    match trimmed {
+        "AI Response Configuration" => "AI响应配置",
+        "API Connections" => "API连接",
+        "AI Response Formatting" => "AI回复格式化",
+        "World Info" => "世界信息",
+        "User Settings" => "用户设置",
+        "Change Background Image" => "更改背景图片",
+        "Extensions" => "扩展",
+        "Persona Management" => "用户设定管理",
+        "Character Management" => "角色管理",
+        _ => trimmed,
     }
 }
 
@@ -423,6 +452,7 @@ pub(super) struct NativeDrawerBar {
     more_button: Option<Retained<UIButton>>,
     more_mark: Option<DrawerBarMark>,
     more_dot: Option<Retained<UIImageView>>,
+    open_menu_drawer_id: Option<String>,
     buttons: Vec<DrawerButton>,
     shown: bool,
     window: WebviewWindow,
@@ -511,6 +541,7 @@ impl NativeDrawerBar {
             more_button: None,
             more_mark: None,
             more_dot: None,
+            open_menu_drawer_id: None,
             buttons: Vec::new(),
             shown: true,
             window,
@@ -623,9 +654,17 @@ impl NativeDrawerBar {
         more_capsule.setCornerConfiguration(&UICornerConfiguration::capsuleConfiguration());
         more_capsule.setTranslatesAutoresizingMaskIntoConstraints(false);
 
+        let close_handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
+            RcBlock::new(move |_action: NonNull<UIAction>| {
+                DispatchQueue::main().exec_async(|| {
+                    super::ios_window_layout::close_open_more_drawer();
+                });
+            });
+        let close_action =
+            unsafe { UIAction::actionWithHandler(RcBlock::as_ptr(&close_handler), mtm) };
         let more_button = UIButton::buttonWithConfiguration_primaryAction(
             &UIButtonConfiguration::plainButtonConfiguration(mtm),
-            None,
+            Some(&close_action),
         );
         more_button.setShowsMenuAsPrimaryAction(true);
         more_button.setPreferredMenuElementOrder(UIContextMenuConfigurationElementOrder::Fixed);
@@ -668,6 +707,7 @@ impl NativeDrawerBar {
             more_button: Some(more_button),
             more_mark: None,
             more_dot: None,
+            open_menu_drawer_id: None,
             buttons: Vec::new(),
             shown: true,
             window,
@@ -730,11 +770,17 @@ impl NativeDrawerBar {
         menu_items: &[&BarItem],
         mtm: MainThreadMarker,
     ) {
-        let Some(more_button) = self.more_button.as_ref() else {
+        if self.more_button.is_none() {
             return;
-        };
+        }
 
-        let any_open = menu_items.iter().any(|item| item.item.open);
+        let open_menu_id = menu_items
+            .iter()
+            .find(|item| item.item.open)
+            .map(|item| item.item.id.clone());
+        let any_open = open_menu_id.is_some();
+        self.open_menu_drawer_id = open_menu_id;
+        let more_button = self.more_button.as_ref().expect("checked more_button");
         let has_alert = menu_items
             .iter()
             .any(|item| item.item.mark == Some(DrawerBarMark::Alert));
@@ -803,6 +849,13 @@ impl NativeDrawerBar {
 
         let menu = build_more_menu(all_items, pinned_items, menu_items, &self.window, mtm);
         more_button.setMenu(Some(&menu));
+        more_button.setShowsMenuAsPrimaryAction(!any_open);
+    }
+
+    pub fn close_open_more_drawer(&self) {
+        if let Some(id) = self.open_menu_drawer_id.as_deref() {
+            activate(&self.window, id);
+        }
     }
 
     /// Follows the status bar so the glyphs stay legible over the same backdrop.
@@ -969,6 +1022,32 @@ fn build_more_menu(
         mtm,
     );
     top_sections.push(Retained::into_super(customize_section));
+
+    let disable_handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
+        RcBlock::new(move |_action: NonNull<UIAction>| {
+            DispatchQueue::main().exec_async(|| {
+                super::ios_window_layout::set_liquid_glass_enabled_sync(false);
+            });
+        });
+    let disable_icon = system_image("arrow.uturn.backward.circle").ok();
+    let disable_action = unsafe {
+        UIAction::actionWithTitle_image_identifier_handler(
+            &NSString::from_str("关闭液态玻璃（切回原版）"),
+            disable_icon.as_deref(),
+            None,
+            RcBlock::as_ptr(&disable_handler),
+            mtm,
+        )
+    };
+    let disable_inline = UIMenu::menuWithTitle_image_identifier_options_children(
+        &NSString::from_str(""),
+        None,
+        None,
+        UIMenuOptions::DisplayInline,
+        &NSArray::from_retained_slice(&[Retained::into_super(disable_action)]),
+        mtm,
+    );
+    top_sections.push(Retained::into_super(disable_inline));
 
     UIMenu::menuWithChildren(&NSArray::from_retained_slice(&top_sections), mtm)
 }

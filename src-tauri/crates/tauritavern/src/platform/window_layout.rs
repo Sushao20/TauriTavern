@@ -61,6 +61,26 @@ pub async fn set_input_bar_state(
     }
 }
 
+pub async fn get_liquid_glass_enabled(app: &AppHandle) -> Result<Option<bool>, DomainError> {
+    #[cfg(target_os = "ios")]
+    return native::get_liquid_glass_enabled(app).await;
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
+pub async fn set_liquid_glass_enabled(app: &AppHandle, enabled: bool) -> Result<bool, DomainError> {
+    #[cfg(target_os = "ios")]
+    return native::set_liquid_glass_enabled(app, enabled).await;
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (app, enabled);
+        Ok(false)
+    }
+}
+
 pub async fn set_backdrop(
     app: &AppHandle,
     request: WindowBackdropRequest,

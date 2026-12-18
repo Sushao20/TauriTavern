@@ -13,6 +13,8 @@ export {};
  *   | 'get_window_snapshot'
  *   | 'set_drawer_bar_items'
  *   | 'set_input_bar_state'
+ *   | 'get_liquid_glass_enabled'
+ *   | 'set_liquid_glass_enabled'
  *   | 'capture_content_viewport'
  *   | 'set_window_backdrop'
  *   | 'database_handle'

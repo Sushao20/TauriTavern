@@ -1,5 +1,6 @@
 // The host draws the top-level drawer buttons in a system bar region; the page keeps the drawers.
 import { getTopLevelDrawerPanel, isTopLevelDrawerOpen, subscribeDrawerState } from './drawers.js';
+import { translate } from './i18n.js';
 import { subscribeWindowSnapshot } from './util/window-layout.js';
 
 // Extensions add drawers, and `/panels` hides the holder.
@@ -28,6 +29,7 @@ export function installDrawerBar(context) {
             document.documentElement.dataset.ttDrawerBar = edge;
             observer.observe(document.getElementById('top-settings-holder'), HOLDER_OBSERVATION);
             refresh();
+            setTimeout(refresh, 1200);
         } else {
             delete document.documentElement.dataset.ttDrawerBar;
         }
@@ -73,9 +75,10 @@ async function publish() {
         const icon = toggle.querySelector('.drawer-icon');
         const id = drawer.id || `drawer-${items.length}`;
         controls.set(id, icon ?? toggle);
+        const rawTitle = icon?.title || toggle.title || '';
         items.push({
             id,
-            title: icon?.title || toggle.title,
+            title: rawTitle ? translate(rawTitle) : '',
             open: panel ? isTopLevelDrawerOpen(panel) : false,
             mark: markOf(icon),
         });

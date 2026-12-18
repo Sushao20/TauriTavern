@@ -158,6 +158,21 @@ function hasBlockingBottomOverlay() {
         const style = getComputedStyle(child);
         if (style.position !== 'fixed' && style.position !== 'absolute') continue;
 
+        // Pass-through floating layers (e.g. Meowssiah's <catgod-oracle-layer>) only block when an inner dialog is open.
+        if (style.pointerEvents === 'none') {
+            if (child.shadowRoot) {
+                for (const dialog of child.shadowRoot.querySelectorAll('.pop.is-open, [role="dialog"]:not([hidden])')) {
+                    if (!(dialog instanceof HTMLElement)) continue;
+                    if (getComputedStyle(dialog).display === 'none') continue;
+                    const rect = dialog.getBoundingClientRect();
+                    if (rect.width >= minWidth && rect.height >= minHeight && rect.bottom >= bottomEdge) {
+                        return true;
+                    }
+                }
+            }
+            continue;
+        }
+
         const rect = child.getBoundingClientRect();
         if (rect.width >= minWidth && rect.height >= minHeight && rect.bottom >= bottomEdge) {
             return true;
@@ -268,12 +283,72 @@ function handleNativeAction(detail) {
     }
 }
 
+function installLiquidGlassSettingsToggle(safeInvoke) {
+    if (!safeInvoke) return;
+    safeInvoke('get_liquid_glass_enabled')
+        .then((enabled) => {
+            if (typeof enabled !== 'boolean') return;
+
+            const mountToggle = () => {
+                if (document.getElementById('tt_ios_liquid_glass_toggle_row')) return;
+                const container = document.getElementById('user-settings-block');
+                const targetBefore = document.getElementById('user-settings-block-content');
+                if (!container) return;
+
+                const row = document.createElement('div');
+                row.id = 'tt_ios_liquid_glass_toggle_row';
+                row.className = 'flex-container alignitemscenter';
+                row.style.margin = '6px 0 8px';
+
+                const label = document.createElement('label');
+                label.className = 'checkbox_label';
+                label.htmlFor = 'tt_ios_liquid_glass_enabled';
+
+                const checkbox = document.createElement('input');
+                checkbox.id = 'tt_ios_liquid_glass_enabled';
+                checkbox.type = 'checkbox';
+                checkbox.checked = enabled;
+
+                const text = document.createElement('span');
+                text.textContent = '启用 iOS 液态玻璃界面（关闭后恢复原版 TauriTavern）';
+
+                checkbox.addEventListener('change', () => {
+                    const next = checkbox.checked;
+                    safeInvoke('set_liquid_glass_enabled', { enabled: next }).catch((error) => {
+                        console.warn('[TauriTavern] Toggle Liquid Glass:', error);
+                        checkbox.checked = !next;
+                    });
+                });
+
+                label.append(checkbox, text);
+                row.append(label);
+                if (targetBefore && targetBefore.parentElement === container) {
+                    container.insertBefore(row, targetBefore);
+                } else {
+                    container.prepend(row);
+                }
+            };
+
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', mountToggle, { once: true });
+            } else {
+                mountToggle();
+            }
+        })
+        .catch((error) => console.warn('[TauriTavern] Query Liquid Glass support:', error));
+}
+
 export function installNativeInputBar(context) {
     invoke = context.safeInvoke;
+    installLiquidGlassSettingsToggle(invoke);
 
     subscribeWindowSnapshot((snapshot) => {
         const isFloatingTop = snapshot.drawerBar?.edge === 'top';
         active = isFloatingTop;
+        const toggleEl = document.getElementById('tt_ios_liquid_glass_enabled');
+        if (toggleEl instanceof HTMLInputElement) {
+            toggleEl.checked = Boolean(snapshot.drawerBar);
+        }
         if (active) {
             document.documentElement.dataset.ttNativeInput = 'true';
             scheduleSync(true);
