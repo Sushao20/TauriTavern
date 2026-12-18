@@ -23,7 +23,7 @@ use objc2_ui_kit::{
     UIGraphicsImageRenderer, UIGraphicsImageRendererContext, UIGraphicsImageRendererFormat,
     UIImage, UIImageRenderingMode, UIImageSymbolConfiguration, UIImageSymbolWeight, UIImageView,
     UILargeContentViewerInteraction, UILayoutConstraintAxis, UILayoutPriorityDefaultHigh,
-    UILongPressGestureRecognizer, UIMenu, UIMenuElement, UIMenuElementAttributes,
+    UILayoutPriorityRequired, UILongPressGestureRecognizer, UIMenu, UIMenuElement, UIMenuElementAttributes,
     UIMenuElementState, UIMenuOptions, UIRectEdge, UISelectionFeedbackGenerator, UIStackView,
     UIStackViewAlignment, UIStackViewDistribution, UIStatusBarStyle, UITraitEnvironment,
     UIUserInterfaceStyle, UIView, UIViewAnimationOptions, UIViewLayoutRegion, UIVisualEffectView,
@@ -701,6 +701,7 @@ pub(super) struct NativeDrawerBar {
     primary_all_width_constraint: Option<Retained<NSLayoutConstraint>>,
     primary_compact_width_constraint: Option<Retained<NSLayoutConstraint>>,
     stack_leading_constraint: Option<Retained<NSLayoutConstraint>>,
+    stack_trailing_constraint: Option<Retained<NSLayoutConstraint>>,
     mode: TopBarMode,
     collapsible_expanded: bool,
     stack: Retained<UIStackView>,
@@ -815,6 +816,7 @@ impl NativeDrawerBar {
             primary_all_width_constraint: None,
             primary_compact_width_constraint: None,
             stack_leading_constraint: None,
+            stack_trailing_constraint: None,
             mode: TopBarMode::Standard,
             collapsible_expanded: false,
             stack,
@@ -945,6 +947,9 @@ impl NativeDrawerBar {
         let stack_leading_constraint = stack
             .leadingAnchor()
             .constraintEqualToAnchor_constant(&primary_content.leadingAnchor(), initial_leading);
+        let stack_trailing_constraint = stack
+            .trailingAnchor()
+            .constraintEqualToAnchor_constant(&primary_content.trailingAnchor(), -CAPSULE_PADDING);
 
         NSLayoutConstraint::activateConstraints(
             &NSArray::from_retained_slice(&[
@@ -975,10 +980,7 @@ impl NativeDrawerBar {
                     -CAPSULE_PADDING,
                 ),
                 stack_leading_constraint.clone(),
-                stack.trailingAnchor().constraintEqualToAnchor_constant(
-                    &primary_content.trailingAnchor(),
-                    -CAPSULE_PADDING,
-                ),
+                stack_trailing_constraint.clone(),
             ]),
             mtm,
         );
@@ -1105,6 +1107,7 @@ impl NativeDrawerBar {
             primary_all_width_constraint: Some(primary_all_width_constraint),
             primary_compact_width_constraint: Some(primary_compact_width_constraint),
             stack_leading_constraint: Some(stack_leading_constraint),
+            stack_trailing_constraint: Some(stack_trailing_constraint),
             mode,
             collapsible_expanded: false,
             stack,
@@ -1238,6 +1241,7 @@ impl NativeDrawerBar {
             Some(all_c),
             Some(compact_c),
             Some(stack_leading_c),
+            Some(stack_trailing_c),
             Some(selection_pill),
         ) = (
             self.collapse_toggle_button.as_ref(),
@@ -1246,6 +1250,7 @@ impl NativeDrawerBar {
             self.primary_all_width_constraint.as_ref(),
             self.primary_compact_width_constraint.as_ref(),
             self.stack_leading_constraint.as_ref(),
+            self.stack_trailing_constraint.as_ref(),
             self.selection_pill.as_ref(),
         )
         else {
@@ -1266,15 +1271,21 @@ impl NativeDrawerBar {
                 all_c.setActive(false);
                 full_c.setActive(false);
                 less_than_more_c.setActive(true);
+                // Deactivate before switching priority to/from Required (1000) to avoid UIKit exception.
+                compact_c.setActive(false);
                 stack_leading_c.setConstant(CAPSULE_PADDING + COLLAPSE_BTN_WIDTH);
-                let target_w = if self.collapsible_expanded {
-                    CAPSULE_PADDING * 2.0
+                if self.collapsible_expanded {
+                    stack_trailing_c.setActive(true);
+                    compact_c.setPriority(UILayoutPriorityDefaultHigh);
+                    let target_w = CAPSULE_PADDING * 2.0
                         + COLLAPSE_BTN_WIDTH
-                        + (self.buttons.len() as f64 * COMPACT_SLOT_WIDTH)
+                        + (self.buttons.len() as f64 * COMPACT_SLOT_WIDTH);
+                    compact_c.setConstant(target_w);
                 } else {
-                    FLOATING_BAR_HEIGHT
-                };
-                compact_c.setConstant(target_w);
+                    stack_trailing_c.setActive(false);
+                    compact_c.setPriority(UILayoutPriorityRequired);
+                    compact_c.setConstant(FLOATING_BAR_HEIGHT);
+                }
                 compact_c.setActive(true);
             }
             TopBarMode::AllExpanded => {
@@ -1283,6 +1294,7 @@ impl NativeDrawerBar {
                 less_than_more_c.setActive(false);
                 all_c.setActive(true);
                 stack_leading_c.setConstant(CAPSULE_PADDING);
+                stack_trailing_c.setActive(true);
             }
             TopBarMode::Standard => {
                 all_c.setActive(false);
@@ -1290,6 +1302,7 @@ impl NativeDrawerBar {
                 less_than_more_c.setActive(true);
                 full_c.setActive(true);
                 stack_leading_c.setConstant(CAPSULE_PADDING);
+                stack_trailing_c.setActive(true);
             }
         }
 
@@ -1299,6 +1312,8 @@ impl NativeDrawerBar {
             selection_pill.setAlpha(0.0);
             selection_pill.setHidden(true);
         }
+
+        self.root.setNeedsLayout();
 
         let target_alpha = if show_buttons { 1.0 } else { 0.0 };
         if animated {
