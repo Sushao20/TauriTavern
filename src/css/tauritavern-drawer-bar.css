@@ -31,6 +31,45 @@
 }
 
 /* Native iOS bottom input island replaces the cramped web input row while keeping Quick Replies above it. */
+:root[data-tt-native-input="true"] {
+    --bottomFormBlockSize: 0px;
+}
+
+:root[data-tt-native-input="true"],
+:root[data-tt-native-input="true"] body {
+    background-color: var(--SmartThemeChatTintColor, var(--SmartThemeBlurTintColor, #0e0e12));
+}
+
+:root[data-tt-native-input="true"] #sheld {
+    height: 100dvh;
+    max-height: 100dvh;
+}
+
+:root[data-tt-native-input="true"] #chat {
+    flex: 1 1 auto;
+    height: 100%;
+    max-height: 100%;
+    padding-bottom: 92px;
+}
+
+:root[data-tt-native-input="true"] #form_sheld {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 70px;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    pointer-events: none;
+}
+
+:root[data-tt-native-input="true"] #form_sheld #qr--bar,
+:root[data-tt-native-input="true"] #form_sheld #catgod-oracle-qrbar,
+:root[data-tt-native-input="true"] #form_sheld #send_form > :not(#nonQRFormItems) {
+    pointer-events: auto;
+}
+
 :root[data-tt-native-input="true"] #nonQRFormItems {
     opacity: 0;
     height: 0;
@@ -39,16 +78,6 @@
     margin: 0;
     padding: 0;
     border: 0;
-}
-
-:root[data-tt-native-input="true"] #form_sheld {
-    padding-bottom: 76px;
-    background: transparent;
-    border-top-color: transparent;
-}
-
-:root[data-tt-native-input="true"] #chat {
-    padding-bottom: 84px;
 }
 
 /* Keep SillyTavern error/info toasts below the floating native top bar and above the bottom input island. */

@@ -189,12 +189,19 @@ thread_local! {
 impl WindowHost {
     fn set_color(&self, color: [u8; 3]) {
         self.ivars().color.set(color);
-        self.setBackgroundColor(Some(&UIColor::colorWithRed_green_blue_alpha(
+        let bg_color = UIColor::colorWithRed_green_blue_alpha(
             f64::from(color[0]) / 255.0,
             f64::from(color[1]) / 255.0,
             f64::from(color[2]) / 255.0,
             1.0,
-        )));
+        );
+        self.setBackgroundColor(Some(&bg_color));
+        if let Some(parent) = self.superview() {
+            parent.setBackgroundColor(Some(&bg_color));
+        }
+        if let Some(window) = self.window() {
+            window.setBackgroundColor(Some(&bg_color));
+        }
     }
 
     fn update_status_bar_style(&self) {
@@ -500,6 +507,7 @@ pub unsafe fn install(webview: &UIView, window: WebviewWindow) {
     );
     keyboard_scroll
         .setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
+    keyboard_scroll.setBackgroundColor(Some(&UIColor::clearColor()));
     keyboard_scroll.setAlwaysBounceVertical(true);
     keyboard_scroll.setShowsVerticalScrollIndicator(false);
     keyboard_scroll.setShowsHorizontalScrollIndicator(false);
@@ -517,6 +525,7 @@ pub unsafe fn install(webview: &UIView, window: WebviewWindow) {
     // The pan stays full-window; only the host's guides size the content viewport.
     host.addSubview(&keyboard_scroll);
     keyboard_scroll.addSubview(webview);
+    parent.setBackgroundColor(Some(&UIColor::blackColor()));
     MAIN_HOST.with(|slot| *slot.borrow_mut() = Some(host.clone()));
     host.update_status_bar_style();
     host.setNeedsLayout();
@@ -617,12 +626,33 @@ pub(super) fn toggle_wand_pinned() {
 
 pub(super) fn toggle_pinned_drawer_id(id: String) {
     super::ios_drawer_bar::toggle_pinned_id(&id);
-    refresh_drawer_bar_from_host();
+    refresh_drawer_bar_after_pin_change();
 }
 
 pub(super) fn reset_pinned_drawer_ids() {
     super::ios_drawer_bar::reset_pinned_ids();
-    refresh_drawer_bar_from_host();
+    refresh_drawer_bar_after_pin_change();
+}
+
+pub(super) fn flush_more_menu_if_dirty() {
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            let items = host.ivars().drawer_bar_items.borrow();
+            if let Some(bar) = host.ivars().drawer_bar.borrow_mut().as_mut() {
+                bar.flush_more_menu_if_dirty(&items);
+            }
+        }
+    });
+}
+
+pub(super) fn on_drawer_bar_pan(pan: &UIPanGestureRecognizer) {
+    MAIN_HOST.with(|slot| {
+        if let Some(host) = slot.borrow().as_ref() {
+            if let Some(bar) = host.ivars().drawer_bar.borrow_mut().as_mut() {
+                bar.handle_pan(pan);
+            }
+        }
+    });
 }
 
 pub(super) fn close_open_more_drawer() {
@@ -666,12 +696,12 @@ pub(super) async fn set_liquid_glass_enabled(
     .await
 }
 
-fn refresh_drawer_bar_from_host() {
+fn refresh_drawer_bar_after_pin_change() {
     MAIN_HOST.with(|slot| {
         if let Some(host) = slot.borrow().as_ref() {
             let items = host.ivars().drawer_bar_items.borrow();
             if let Some(bar) = host.ivars().drawer_bar.borrow_mut().as_mut() {
-                bar.set_items(&items);
+                bar.refresh_after_pin_change(&items);
             }
         }
     });

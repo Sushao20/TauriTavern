@@ -3,25 +3,29 @@ use std::collections::HashSet;
 use std::f64::consts::PI;
 use std::ptr::NonNull;
 
-use block2::RcBlock;
+use block2::{RcBlock, StackBlock};
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, available, class, msg_send};
+use objc2::runtime::{AnyObject, Bool, NSObject, ProtocolObject};
+use objc2::{
+    AnyThread, ClassType, MainThreadMarker, MainThreadOnly, available, class, define_class,
+    msg_send, sel,
+};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGLineCap, CGLineJoin};
-use objc2_foundation::{NSArray, NSInteger, NSString, NSUserDefaults};
+use objc2_foundation::{NSArray, NSInteger, NSObjectProtocol, NSString, NSUserDefaults};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIAction, UIBackgroundConfiguration, UIBezierPath,
     UIButton, UIButtonConfiguration, UIButtonConfigurationCornerStyle, UIColor,
-    UIContextMenuConfigurationElementOrder, UICornerConfiguration, UIGlassContainerEffect,
-    UIGlassEffect, UIGlassEffectStyle, UIGraphicsImageRenderer, UIGraphicsImageRendererContext,
-    UIGraphicsImageRendererFormat, UIImage, UIImageRenderingMode, UIImageSymbolConfiguration,
-    UIImageSymbolWeight, UIImageView, UILargeContentViewerInteraction, UILayoutConstraintAxis,
-    UILayoutPriorityDefaultHigh, UIMenu, UIMenuElement, UIMenuElementAttributes, UIMenuElementState,
-    UIMenuOptions, UIRectEdge, UIStackView, UIStackViewAlignment, UIStackViewDistribution,
-    UIStatusBarStyle, UITraitEnvironment, UIUserInterfaceStyle, UIView, UIViewLayoutRegion,
-    UIVisualEffectView,
+    UIContextMenuConfigurationElementOrder, UIControlEvents, UICornerConfiguration,
+    UIGestureRecognizerState, UIGlassContainerEffect, UIGlassEffect, UIGlassEffectStyle,
+    UIGraphicsImageRenderer, UIGraphicsImageRendererContext, UIGraphicsImageRendererFormat,
+    UIImage, UIImageRenderingMode, UIImageSymbolConfiguration, UIImageSymbolWeight, UIImageView,
+    UILargeContentViewerInteraction, UILayoutConstraintAxis, UILayoutPriorityDefaultHigh, UIMenu,
+    UIMenuElement, UIMenuElementAttributes, UIMenuElementState, UIMenuOptions,
+    UIPanGestureRecognizer, UIRectEdge, UISelectionFeedbackGenerator, UIStackView,
+    UIStackViewAlignment, UIStackViewDistribution, UIStatusBarStyle, UITraitEnvironment,
+    UIUserInterfaceStyle, UIView, UIViewLayoutRegion, UIVisualEffectView,
 };
 use tauri::WebviewWindow;
 use tt_contracts::window_layout::{DrawerBarEdge, DrawerBarItem, DrawerBarMark};
@@ -34,13 +38,14 @@ const FLOATING_BAR_HEIGHT: f64 = 52.0;
 const FLOATING_TOP_GAP: f64 = 6.0;
 const FLOATING_SIDE_MARGIN: f64 = 16.0;
 const ISLAND_SPACING: f64 = 10.0;
-const SYMBOL_POINT_SIZE: f64 = 20.0;
+const SYMBOL_POINT_SIZE: f64 = 18.5;
 const DOT_POINT_SIZE: f64 = 7.0;
 /// Puts the dot on the glyph's top trailing corner, where the page draws its badge.
 const DOT_OFFSET: f64 = 11.0;
 const VERTICAL_BAR_EDGE_UNSPECIFIED: NSInteger = 0;
 
 const MAX_PINNED_BUTTONS: usize = 4;
+const CUSTOMIZE_MENU_ID: &str = "tt.ios.drawer_bar.customize";
 const PINNED_IDS_PREF_KEY: &str = "tt.ios.drawer_bar.pinned_ids";
 const LIQUID_GLASS_DISABLED_PREF_KEY: &str = "tt.ios.liquid_glass.disabled";
 const DEFAULT_PINNED_IDS: [&str; 4] = [
@@ -199,7 +204,7 @@ fn render_template_icon(draw: impl Fn() + 'static) -> Retained<UIImage> {
     format.setOpaque(false);
     let renderer = UIGraphicsImageRenderer::initWithSize_format(
         UIGraphicsImageRenderer::alloc(),
-        CGSize::new(22.0, 22.0),
+        CGSize::new(24.0, 24.0),
         &format,
     );
     let block: RcBlock<dyn Fn(NonNull<UIGraphicsImageRendererContext>)> =
@@ -215,38 +220,38 @@ fn render_template_icon(draw: impl Fn() + 'static) -> Retained<UIImage> {
 fn render_vertical_plug_icon() -> Retained<UIImage> {
     render_template_icon(|| {
         let prongs = UIBezierPath::bezierPath();
-        prongs.setLineWidth(1.65);
+        prongs.setLineWidth(1.9);
         prongs.setLineCapStyle(CGLineCap::Round);
-        prongs.moveToPoint(CGPoint::new(8.2, 2.5));
-        prongs.addLineToPoint(CGPoint::new(8.2, 6.8));
-        prongs.moveToPoint(CGPoint::new(13.8, 2.5));
-        prongs.addLineToPoint(CGPoint::new(13.8, 6.8));
-        prongs.moveToPoint(CGPoint::new(5.4, 6.8));
-        prongs.addLineToPoint(CGPoint::new(16.6, 6.8));
+        prongs.moveToPoint(CGPoint::new(8.4, 2.0));
+        prongs.addLineToPoint(CGPoint::new(8.4, 7.2));
+        prongs.moveToPoint(CGPoint::new(15.6, 2.0));
+        prongs.addLineToPoint(CGPoint::new(15.6, 7.2));
+        prongs.moveToPoint(CGPoint::new(5.0, 7.2));
+        prongs.addLineToPoint(CGPoint::new(19.0, 7.2));
         prongs.stroke();
 
         let body = UIBezierPath::bezierPath();
-        body.setLineWidth(1.65);
+        body.setLineWidth(1.9);
         body.setLineCapStyle(CGLineCap::Round);
         body.setLineJoinStyle(CGLineJoin::Round);
-        body.moveToPoint(CGPoint::new(6.2, 6.8));
-        body.addLineToPoint(CGPoint::new(6.2, 10.6));
+        body.moveToPoint(CGPoint::new(6.0, 7.2));
+        body.addLineToPoint(CGPoint::new(6.0, 11.4));
         body.addArcWithCenter_radius_startAngle_endAngle_clockwise(
-            CGPoint::new(11.0, 10.6),
-            4.8,
+            CGPoint::new(12.0, 11.4),
+            6.0,
             PI,
             0.0,
             false,
         );
-        body.addLineToPoint(CGPoint::new(15.8, 6.8));
+        body.addLineToPoint(CGPoint::new(18.0, 7.2));
         body.closePath();
         body.stroke();
 
         let cord = UIBezierPath::bezierPath();
-        cord.setLineWidth(1.65);
+        cord.setLineWidth(1.9);
         cord.setLineCapStyle(CGLineCap::Round);
-        cord.moveToPoint(CGPoint::new(11.0, 15.4));
-        cord.addLineToPoint(CGPoint::new(11.0, 19.8));
+        cord.moveToPoint(CGPoint::new(12.0, 17.4));
+        cord.addLineToPoint(CGPoint::new(12.0, 22.2));
         cord.stroke();
     })
 }
@@ -254,37 +259,37 @@ fn render_vertical_plug_icon() -> Retained<UIImage> {
 fn render_world_book_icon() -> Retained<UIImage> {
     render_template_icon(|| {
         let cover = UIBezierPath::bezierPathWithRoundedRect_cornerRadius(
-            CGRect::new(CGPoint::new(4.0, 2.2), CGSize::new(14.0, 17.6)),
-            2.5,
+            CGRect::new(CGPoint::new(3.8, 2.0), CGSize::new(16.4, 20.0)),
+            2.8,
         );
-        cover.setLineWidth(1.65);
+        cover.setLineWidth(1.85);
         cover.stroke();
 
         let pages = UIBezierPath::bezierPath();
-        pages.setLineWidth(1.45);
+        pages.setLineWidth(1.65);
         pages.setLineCapStyle(CGLineCap::Round);
-        pages.moveToPoint(CGPoint::new(4.2, 16.5));
-        pages.addLineToPoint(CGPoint::new(17.8, 16.5));
+        pages.moveToPoint(CGPoint::new(4.0, 18.2));
+        pages.addLineToPoint(CGPoint::new(20.0, 18.2));
         pages.stroke();
 
         let globe = UIBezierPath::bezierPathWithOvalInRect(CGRect::new(
-            CGPoint::new(7.0, 5.4),
-            CGSize::new(8.0, 8.0),
+            CGPoint::new(7.4, 5.4),
+            CGSize::new(9.2, 9.2),
         ));
-        globe.setLineWidth(1.25);
+        globe.setLineWidth(1.35);
         globe.stroke();
 
         let meridian = UIBezierPath::bezierPathWithOvalInRect(CGRect::new(
-            CGPoint::new(9.1, 5.4),
-            CGSize::new(3.8, 8.0),
+            CGPoint::new(9.8, 5.4),
+            CGSize::new(4.4, 9.2),
         ));
-        meridian.setLineWidth(1.1);
+        meridian.setLineWidth(1.2);
         meridian.stroke();
 
         let equator = UIBezierPath::bezierPath();
-        equator.setLineWidth(1.1);
-        equator.moveToPoint(CGPoint::new(7.0, 9.4));
-        equator.addLineToPoint(CGPoint::new(15.0, 9.4));
+        equator.setLineWidth(1.2);
+        equator.moveToPoint(CGPoint::new(7.4, 10.0));
+        equator.addLineToPoint(CGPoint::new(16.6, 10.0));
         equator.stroke();
     })
 }
@@ -293,7 +298,7 @@ fn draw_iso_cube(cx: f64, cy: f64, r: f64) {
     let dx = r * 0.866_025_4;
     let dy = r * 0.5;
     let path = UIBezierPath::bezierPath();
-    path.setLineWidth(1.3);
+    path.setLineWidth(1.5);
     path.setLineCapStyle(CGLineCap::Round);
     path.setLineJoinStyle(CGLineJoin::Round);
 
@@ -316,9 +321,9 @@ fn draw_iso_cube(cx: f64, cy: f64, r: f64) {
 
 fn render_cubes_icon() -> Retained<UIImage> {
     render_template_icon(|| {
-        draw_iso_cube(11.0, 6.3, 4.2);
-        draw_iso_cube(6.8, 13.8, 4.2);
-        draw_iso_cube(15.2, 13.8, 4.2);
+        draw_iso_cube(12.0, 6.7, 4.7);
+        draw_iso_cube(7.3, 15.0, 4.7);
+        draw_iso_cube(16.7, 15.0, 4.7);
     })
 }
 
@@ -445,14 +450,84 @@ fn partition_items<'a>(items: &'a [BarItem]) -> (Vec<&'a BarItem>, Vec<&'a BarIt
     (pinned, menu_items)
 }
 
+define_class!(
+    #[unsafe(super(UIButton))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ()]
+    struct MoreMenuButton;
+
+    unsafe impl NSObjectProtocol for MoreMenuButton {}
+
+    impl MoreMenuButton {
+        #[unsafe(method(contextMenuInteraction:willEndForConfiguration:animator:))]
+        fn will_end_menu(
+            &self,
+            interaction: Option<&AnyObject>,
+            configuration: Option<&AnyObject>,
+            animator: Option<&AnyObject>,
+        ) {
+            let selector = sel!(contextMenuInteraction:willEndForConfiguration:animator:);
+            if UIButton::class().instance_method(selector).is_some() {
+                let _: () = unsafe {
+                    msg_send![
+                        super(self),
+                        contextMenuInteraction: interaction,
+                        willEndForConfiguration: configuration,
+                        animator: animator
+                    ]
+                };
+            }
+            DispatchQueue::main().exec_async(|| {
+                super::ios_window_layout::flush_more_menu_if_dirty();
+            });
+        }
+    }
+);
+
+impl MoreMenuButton {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let allocated = Self::alloc(mtm).set_ivars(());
+        unsafe { msg_send![super(allocated), initWithFrame: CGRect::ZERO] }
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ()]
+    struct TopBarPanTarget;
+
+    unsafe impl NSObjectProtocol for TopBarPanTarget {}
+
+    impl TopBarPanTarget {
+        #[unsafe(method(handleTopBarPan:))]
+        fn handle_top_bar_pan(&self, pan: &UIPanGestureRecognizer) {
+            super::ios_window_layout::on_drawer_bar_pan(pan);
+        }
+    }
+);
+
+impl TopBarPanTarget {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let allocated = Self::alloc(mtm).set_ivars(());
+        unsafe { msg_send![super(allocated), init] }
+    }
+}
+
 pub(super) struct NativeDrawerBar {
     bar: SystemBar,
+    host: Retained<UIView>,
     root: Retained<UIVisualEffectView>,
     stack: Retained<UIStackView>,
     more_button: Option<Retained<UIButton>>,
     more_mark: Option<DrawerBarMark>,
     more_dot: Option<Retained<UIImageView>>,
     open_menu_drawer_id: Option<String>,
+    more_menu_dirty: bool,
+    drag_lens: Option<Retained<UIVisualEffectView>>,
+    haptics: Option<Retained<UISelectionFeedbackGenerator>>,
+    _pan_target: Option<Retained<TopBarPanTarget>>,
+    drag_hover_index: Option<usize>,
     buttons: Vec<DrawerButton>,
     shown: bool,
     window: WebviewWindow,
@@ -536,12 +611,18 @@ impl NativeDrawerBar {
         );
         let drawer_bar = Self {
             bar,
+            host: host.retain(),
             root: capsule,
             stack,
             more_button: None,
             more_mark: None,
             more_dot: None,
             open_menu_drawer_id: None,
+            more_menu_dirty: false,
+            drag_lens: None,
+            haptics: None,
+            _pan_target: None,
+            drag_hover_index: None,
             buttons: Vec::new(),
             shown: true,
             window,
@@ -617,6 +698,14 @@ impl NativeDrawerBar {
         primary_capsule.setCornerConfiguration(&UICornerConfiguration::capsuleConfiguration());
         primary_capsule.setTranslatesAutoresizingMaskIntoConstraints(false);
 
+        let pan_target = TopBarPanTarget::new(mtm);
+        let pan = UIPanGestureRecognizer::new(mtm);
+        unsafe {
+            pan.addTarget_action(&pan_target, sel!(handleTopBarPan:));
+        }
+        primary_capsule.addGestureRecognizer(&pan);
+        let haptics = UISelectionFeedbackGenerator::feedbackGeneratorForView(&primary_capsule);
+
         let stack = UIStackView::initWithArrangedSubviews(UIStackView::alloc(mtm), &NSArray::new());
         stack.setAxis(UILayoutConstraintAxis::Horizontal);
         stack.setDistribution(UIStackViewDistribution::FillEqually);
@@ -662,10 +751,10 @@ impl NativeDrawerBar {
             });
         let close_action =
             unsafe { UIAction::actionWithHandler(RcBlock::as_ptr(&close_handler), mtm) };
-        let more_button = UIButton::buttonWithConfiguration_primaryAction(
-            &UIButtonConfiguration::plainButtonConfiguration(mtm),
-            Some(&close_action),
-        );
+        let more_subclass = MoreMenuButton::new(mtm);
+        more_subclass.setConfiguration(Some(&UIButtonConfiguration::plainButtonConfiguration(mtm)));
+        more_subclass.addAction_forControlEvents(&close_action, UIControlEvents::PrimaryActionTriggered);
+        let more_button: Retained<UIButton> = Retained::into_super(more_subclass);
         more_button.setShowsMenuAsPrimaryAction(true);
         more_button.setPreferredMenuElementOrder(UIContextMenuConfigurationElementOrder::Fixed);
         more_button.setTranslatesAutoresizingMaskIntoConstraints(false);
@@ -700,14 +789,31 @@ impl NativeDrawerBar {
         outer_stack.addArrangedSubview(&primary_capsule);
         outer_stack.addArrangedSubview(&more_capsule);
 
+        // Floating Clear Liquid Glass sliding lens shown while dragging across top pinned buttons.
+        let lens_glass = UIGlassEffect::effectWithStyle(UIGlassEffectStyle::Clear, mtm);
+        lens_glass.setInteractive(true);
+        let drag_lens =
+            UIVisualEffectView::initWithEffect(UIVisualEffectView::alloc(mtm), Some(&lens_glass));
+        drag_lens.setCornerConfiguration(&UICornerConfiguration::capsuleConfiguration());
+        drag_lens.setUserInteractionEnabled(false);
+        drag_lens.setAlpha(0.0);
+        drag_lens.setHidden(true);
+        host.addSubview(&drag_lens);
+
         let drawer_bar = Self {
             bar,
+            host: host.retain(),
             root,
             stack,
             more_button: Some(more_button),
             more_mark: None,
             more_dot: None,
             open_menu_drawer_id: None,
+            more_menu_dirty: false,
+            drag_lens: Some(drag_lens),
+            haptics: Some(haptics),
+            _pan_target: Some(pan_target),
+            drag_hover_index: None,
             buttons: Vec::new(),
             shown: true,
             window,
@@ -730,11 +836,174 @@ impl NativeDrawerBar {
         if self.bar.floating {
             let (pinned, menu_items) = partition_items(items);
             self.sync_capsule_buttons(pinned.iter().copied(), mtm);
-            self.update_more_button(items, &pinned, &menu_items, mtm);
+            self.update_more_button(items, &pinned, &menu_items, mtm, true);
+            self.more_menu_dirty = false;
         } else {
             self.sync_capsule_buttons(items.iter(), mtm);
         }
         self.update_visibility();
+    }
+
+    /// Updates pinned buttons and updates the open customize submenu in-place without dismissing it.
+    pub fn refresh_after_pin_change(&mut self, items: &[BarItem]) {
+        if !self.bar.floating {
+            self.set_items(items);
+            return;
+        }
+        let mtm = self.root.mtm();
+        let (pinned, menu_items) = partition_items(items);
+        self.sync_capsule_buttons(pinned.iter().copied(), mtm);
+        self.update_more_button(items, &pinned, &menu_items, mtm, false);
+        self.more_menu_dirty = true;
+
+        if let Some(more_button) = self.more_button.as_ref() {
+            if let Some(interaction) = more_button.contextMenuInteraction() {
+                let customize_children = build_customize_children(items, &pinned, mtm);
+                let customize_arr = NSArray::from_retained_slice(&customize_children);
+                let full_menu = build_more_menu(items, &pinned, &menu_items, &self.window, mtm);
+                let customize_id = CUSTOMIZE_MENU_ID;
+                let update_block = StackBlock::new(|visible_ptr: NonNull<UIMenu>| -> NonNull<UIMenu> {
+                    let visible: &UIMenu = unsafe { visible_ptr.as_ref() };
+                    let replacement = if visible.identifier().to_string() == customize_id {
+                        visible.menuByReplacingChildren(&customize_arr)
+                    } else {
+                        full_menu.clone()
+                    };
+                    NonNull::new(Retained::autorelease_return(replacement))
+                        .expect("autoreleased UIMenu is non-null")
+                });
+                unsafe {
+                    interaction.updateVisibleMenuWithBlock(&*update_block);
+                }
+            }
+        }
+        self.update_visibility();
+    }
+
+    pub fn flush_more_menu_if_dirty(&mut self, items: &[BarItem]) {
+        if !self.more_menu_dirty {
+            return;
+        }
+        self.more_menu_dirty = false;
+        self.set_items(items);
+    }
+
+    pub fn handle_pan(&mut self, pan: &UIPanGestureRecognizer) {
+        if !self.bar.floating || self.buttons.is_empty() {
+            return;
+        }
+        let Some(drag_lens) = self.drag_lens.as_ref() else {
+            return;
+        };
+        let stack_bounds = self.stack.bounds();
+        if stack_bounds.size.width <= 0.0 {
+            return;
+        }
+
+        let mtm = self.root.mtm();
+        let count = self.buttons.len();
+        let slot_w = stack_bounds.size.width / count as f64;
+        let loc = pan.locationInView(Some(&self.stack));
+        let idx = ((loc.x / slot_w).floor() as isize).clamp(0, count as isize - 1) as usize;
+
+        let lens_w = (slot_w * 1.14).max(52.0);
+        let lens_h = FLOATING_BAR_HEIGHT + 8.0;
+        let min_cx = slot_w * 0.5;
+        let max_cx = (stack_bounds.size.width - slot_w * 0.5).max(min_cx);
+        let center_x = loc.x.clamp(min_cx, max_cx);
+        let local_rect = CGRect::new(
+            CGPoint::new(
+                center_x - lens_w * 0.5,
+                stack_bounds.size.height * 0.5 - lens_h * 0.5,
+            ),
+            CGSize::new(lens_w, lens_h),
+        );
+        let host_rect = self.host.convertRect_fromView(local_rect, Some(&self.stack));
+
+        match pan.state() {
+            UIGestureRecognizerState::Began => {
+                if let Some(haptics) = self.haptics.as_ref() {
+                    haptics.prepare();
+                }
+                self.drag_hover_index = Some(idx);
+                self.apply_drag_highlights(Some(idx), mtm);
+                drag_lens.setFrame(host_rect);
+                drag_lens.setHidden(false);
+                let lens_anim = drag_lens.clone();
+                let anim = RcBlock::new(move || {
+                    lens_anim.setAlpha(1.0);
+                });
+                UIView::animateWithDuration_animations(0.14, &anim, mtm);
+            }
+            UIGestureRecognizerState::Changed => {
+                drag_lens.setFrame(host_rect);
+                if self.drag_hover_index != Some(idx) {
+                    self.drag_hover_index = Some(idx);
+                    if let Some(haptics) = self.haptics.as_ref() {
+                        haptics.selectionChanged();
+                    }
+                    self.apply_drag_highlights(Some(idx), mtm);
+                }
+            }
+            UIGestureRecognizerState::Ended => {
+                let slot_rect = CGRect::new(
+                    CGPoint::new(idx as f64 * slot_w, 0.0),
+                    CGSize::new(slot_w, stack_bounds.size.height),
+                );
+                let end_rect = self.host.convertRect_fromView(slot_rect, Some(&self.stack));
+                let lens_anim = drag_lens.clone();
+                let anim = RcBlock::new(move || {
+                    lens_anim.setFrame(end_rect);
+                    lens_anim.setAlpha(0.0);
+                });
+                let lens_done = drag_lens.clone();
+                let completion = RcBlock::new(move |_finished: Bool| {
+                    if lens_done.alpha() < 0.05 {
+                        lens_done.setHidden(true);
+                    }
+                });
+                UIView::animateWithDuration_animations_completion(
+                    0.18,
+                    &anim,
+                    Some(&*completion),
+                    mtm,
+                );
+                self.drag_hover_index = None;
+                self.apply_drag_highlights(None, mtm);
+                if let Some(target) = self.buttons.get(idx) {
+                    if !target.open {
+                        activate(&self.window, &target.id);
+                    }
+                }
+            }
+            UIGestureRecognizerState::Cancelled | UIGestureRecognizerState::Failed => {
+                let lens_anim = drag_lens.clone();
+                let anim = RcBlock::new(move || {
+                    lens_anim.setAlpha(0.0);
+                });
+                let lens_done = drag_lens.clone();
+                let completion = RcBlock::new(move |_finished: Bool| {
+                    if lens_done.alpha() < 0.05 {
+                        lens_done.setHidden(true);
+                    }
+                });
+                UIView::animateWithDuration_animations_completion(
+                    0.16,
+                    &anim,
+                    Some(&*completion),
+                    mtm,
+                );
+                self.drag_hover_index = None;
+                self.apply_drag_highlights(None, mtm);
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_drag_highlights(&self, hover_idx: Option<usize>, mtm: MainThreadMarker) {
+        for (i, drawer) in self.buttons.iter().enumerate() {
+            drawer.set_drag_highlight(hover_idx == Some(i), mtm);
+        }
     }
 
     fn sync_capsule_buttons<'a>(
@@ -769,6 +1038,7 @@ impl NativeDrawerBar {
         pinned_items: &[&BarItem],
         menu_items: &[&BarItem],
         mtm: MainThreadMarker,
+        replace_menu: bool,
     ) {
         if self.more_button.is_none() {
             return;
@@ -847,9 +1117,11 @@ impl NativeDrawerBar {
             }
         }
 
-        let menu = build_more_menu(all_items, pinned_items, menu_items, &self.window, mtm);
-        more_button.setMenu(Some(&menu));
         more_button.setShowsMenuAsPrimaryAction(!any_open);
+        if replace_menu {
+            let menu = build_more_menu(all_items, pinned_items, menu_items, &self.window, mtm);
+            more_button.setMenu(Some(&menu));
+        }
     }
 
     pub fn close_open_more_drawer(&self) {
@@ -866,73 +1138,36 @@ impl NativeDrawerBar {
             _ => UIUserInterfaceStyle::Unspecified,
         };
         self.root.setOverrideUserInterfaceStyle(interface_style);
+        if let Some(drag_lens) = self.drag_lens.as_ref() {
+            drag_lens.setOverrideUserInterfaceStyle(interface_style);
+        }
     }
 
     pub fn remove(self) {
         self.root.removeFromSuperview();
+        if let Some(drag_lens) = self.drag_lens {
+            drag_lens.removeFromSuperview();
+        }
     }
 
     fn update_visibility(&self) {
         let empty = self.buttons.is_empty() && self.more_button.is_none();
-        self.root.setHidden(!self.shown || empty);
+        let hidden = !self.shown || empty;
+        self.root.setHidden(hidden);
+        if hidden {
+            if let Some(drag_lens) = self.drag_lens.as_ref() {
+                drag_lens.setHidden(true);
+                drag_lens.setAlpha(0.0);
+            }
+        }
     }
 }
 
-fn build_more_menu(
+fn build_customize_children(
     all_items: &[BarItem],
     pinned_items: &[&BarItem],
-    menu_items: &[&BarItem],
-    window: &WebviewWindow,
     mtm: MainThreadMarker,
-) -> Retained<UIMenu> {
-    let mut top_sections: Vec<Retained<UIMenuElement>> = Vec::new();
-    let groups_order = ["外观与人设", "连接与系统", "核心创作", "扩展动态项"];
-
-    for group_title in groups_order {
-        let group_entries: Vec<&&BarItem> = menu_items
-            .iter()
-            .filter(|item| drawer_group(&item.item.id) == group_title)
-            .collect();
-        if group_entries.is_empty() {
-            continue;
-        }
-        let mut actions: Vec<Retained<UIMenuElement>> = Vec::with_capacity(group_entries.len());
-        for bar_item in group_entries {
-            let id = bar_item.item.id.clone();
-            let win = window.clone();
-            let handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
-                RcBlock::new(move |_action: NonNull<UIAction>| activate(&win, &id));
-            let title = NSString::from_str(display_title(&bar_item.item));
-            let action = unsafe {
-                UIAction::actionWithTitle_image_identifier_handler(
-                    &title,
-                    Some(&bar_item.image),
-                    None,
-                    RcBlock::as_ptr(&handler),
-                    mtm,
-                )
-            };
-            if bar_item.item.open {
-                action.setState(UIMenuElementState::On);
-            }
-            if bar_item.item.mark == Some(DrawerBarMark::Alert) {
-                action.setAttributes(UIMenuElementAttributes::Destructive);
-            }
-            actions.push(Retained::into_super(action));
-        }
-
-        let section = UIMenu::menuWithTitle_image_identifier_options_children(
-            &NSString::from_str(group_title),
-            None,
-            None,
-            UIMenuOptions::DisplayInline,
-            &NSArray::from_retained_slice(&actions),
-            mtm,
-        );
-        top_sections.push(Retained::into_super(section));
-    }
-
-    // Submenu: customize which 4 buttons stay pinned on the outer glass capsule.
+) -> Vec<Retained<UIMenuElement>> {
     let pinned_set: HashSet<&str> = pinned_items
         .iter()
         .map(|entry| entry.item.id.as_str())
@@ -991,6 +1226,7 @@ fn build_more_menu(
             mtm,
         )
     };
+    reset_action.setAttributes(UIMenuElementAttributes::KeepsMenuPresented);
     let reset_inline = UIMenu::menuWithTitle_image_identifier_options_children(
         &NSString::from_str(""),
         None,
@@ -1000,14 +1236,72 @@ fn build_more_menu(
         mtm,
     );
 
-    let mut customize_children = toggle_actions;
-    customize_children.push(Retained::into_super(reset_inline));
+    toggle_actions.push(Retained::into_super(reset_inline));
+    toggle_actions
+}
 
+fn build_more_menu(
+    all_items: &[BarItem],
+    pinned_items: &[&BarItem],
+    menu_items: &[&BarItem],
+    window: &WebviewWindow,
+    mtm: MainThreadMarker,
+) -> Retained<UIMenu> {
+    let mut top_sections: Vec<Retained<UIMenuElement>> = Vec::new();
+    let groups_order = ["外观与人设", "连接与系统", "核心创作", "扩展动态项"];
+
+    for group_title in groups_order {
+        let group_entries: Vec<&&BarItem> = menu_items
+            .iter()
+            .filter(|item| drawer_group(&item.item.id) == group_title)
+            .collect();
+        if group_entries.is_empty() {
+            continue;
+        }
+        let mut actions: Vec<Retained<UIMenuElement>> = Vec::with_capacity(group_entries.len());
+        for bar_item in group_entries {
+            let id = bar_item.item.id.clone();
+            let win = window.clone();
+            let handler: RcBlock<dyn Fn(NonNull<UIAction>)> =
+                RcBlock::new(move |_action: NonNull<UIAction>| activate(&win, &id));
+            let title = NSString::from_str(display_title(&bar_item.item));
+            let action = unsafe {
+                UIAction::actionWithTitle_image_identifier_handler(
+                    &title,
+                    Some(&bar_item.image),
+                    None,
+                    RcBlock::as_ptr(&handler),
+                    mtm,
+                )
+            };
+            if bar_item.item.open {
+                action.setState(UIMenuElementState::On);
+            }
+            if bar_item.item.mark == Some(DrawerBarMark::Alert) {
+                action.setAttributes(UIMenuElementAttributes::Destructive);
+            }
+            actions.push(Retained::into_super(action));
+        }
+
+        let section = UIMenu::menuWithTitle_image_identifier_options_children(
+            &NSString::from_str(group_title),
+            None,
+            None,
+            UIMenuOptions::DisplayInline,
+            &NSArray::from_retained_slice(&actions),
+            mtm,
+        );
+        top_sections.push(Retained::into_super(section));
+    }
+
+    // Submenu: customize which 4 buttons stay pinned on the outer glass capsule.
+    let customize_children = build_customize_children(all_items, pinned_items, mtm);
     let customize_icon = system_image("slider.horizontal.2.square.on.square").ok();
+    let customize_id = NSString::from_str(CUSTOMIZE_MENU_ID);
     let customize_submenu = UIMenu::menuWithTitle_image_identifier_options_children(
         &NSString::from_str("自定义顶栏按钮"),
         customize_icon.as_deref(),
-        None,
+        Some(&customize_id),
         UIMenuOptions::empty(),
         &NSArray::from_retained_slice(&customize_children),
         mtm,
@@ -1055,6 +1349,9 @@ fn build_more_menu(
 struct DrawerButton {
     id: String,
     button: Retained<UIButton>,
+    image: Option<Retained<UIImage>>,
+    open: bool,
+    alert: bool,
     mark: Option<DrawerBarMark>,
     dot: Option<Retained<UIImageView>>,
 }
@@ -1089,6 +1386,9 @@ impl DrawerButton {
         Self {
             id: id.to_owned(),
             button,
+            image: None,
+            open: false,
+            alert: false,
             mark: None,
             dot: None,
         }
@@ -1096,6 +1396,9 @@ impl DrawerButton {
 
     fn present(&mut self, bar_item: &BarItem, mtm: MainThreadMarker) {
         let title = NSString::from_str(display_title(&bar_item.item));
+        self.image = Some(bar_item.image.clone());
+        self.open = bar_item.item.open;
+        self.alert = bar_item.item.mark == Some(DrawerBarMark::Alert);
         self.button
             .setConfiguration(Some(&configuration(bar_item, mtm)));
         self.button.setSelected(bar_item.item.open);
@@ -1124,6 +1427,19 @@ impl DrawerButton {
                 dot
             });
         }
+    }
+
+    fn set_drag_highlight(&self, highlighted: bool, mtm: MainThreadMarker) {
+        let Some(image) = self.image.as_ref() else {
+            return;
+        };
+        self.button.setConfiguration(Some(&configuration_for_state(
+            image,
+            self.open,
+            self.alert,
+            highlighted,
+            mtm,
+        )));
     }
 }
 
@@ -1155,11 +1471,27 @@ fn apply_selected_glass_pill(configuration: &UIButtonConfiguration, mtm: MainThr
 }
 
 fn configuration(bar_item: &BarItem, mtm: MainThreadMarker) -> Retained<UIButtonConfiguration> {
+    configuration_for_state(
+        &bar_item.image,
+        bar_item.item.open,
+        bar_item.item.mark == Some(DrawerBarMark::Alert),
+        false,
+        mtm,
+    )
+}
+
+fn configuration_for_state(
+    image: &UIImage,
+    open: bool,
+    alert: bool,
+    drag_highlighted: bool,
+    mtm: MainThreadMarker,
+) -> Retained<UIButtonConfiguration> {
     let configuration = UIButtonConfiguration::plainButtonConfiguration(mtm);
-    if bar_item.item.open {
+    if open && !drag_highlighted {
         apply_selected_glass_pill(&configuration, mtm);
     }
-    configuration.setImage(Some(&bar_item.image));
+    configuration.setImage(Some(image));
     configuration.setPreferredSymbolConfigurationForImage(Some(
         &UIImageSymbolConfiguration::configurationWithPointSize_weight(
             SYMBOL_POINT_SIZE,
@@ -1167,9 +1499,9 @@ fn configuration(bar_item: &BarItem, mtm: MainThreadMarker) -> Retained<UIButton
         ),
     ));
     configuration.setCornerStyle(UIButtonConfigurationCornerStyle::Capsule);
-    if bar_item.item.mark == Some(DrawerBarMark::Alert) {
+    if alert {
         configuration.setBaseForegroundColor(Some(&UIColor::systemRedColor()));
-    } else if bar_item.item.open {
+    } else if open || drag_highlighted {
         configuration.setBaseForegroundColor(Some(&UIColor::systemBlueColor()));
     } else {
         configuration.setBaseForegroundColor(Some(&UIColor::labelColor()));
