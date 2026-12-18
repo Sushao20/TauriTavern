@@ -267,18 +267,52 @@ function observeBodyShadowRoots(observer) {
     }
 }
 
-function hasBlockingBottomOverlay() {
-    if (document.querySelector(':modal')) return true;
+const CORE_CHROME_IDS = new Set([
+    'sheld',
+    'chat',
+    'form_sheld',
+    'top-settings-holder',
+    'bg1',
+    'top-bar',
+    'toast-container',
+    'options',
+    'extensionsMenu',
+    'character_context_menu',
+    'preloader',
+    'secrets_datalists',
+]);
+
+function detectOverlays() {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    let blocksBottom = false;
+    let blocksTop = false;
+
+    const recordRect = (rect) => {
+        if (rect.width >= W * 0.5 && rect.height >= H * 0.25 && rect.bottom >= H - 110) {
+            blocksBottom = true;
+        }
+        if (rect.width >= W * 0.72 && rect.height >= H * 0.6 && rect.top <= 110) {
+            blocksTop = true;
+        }
+    };
+
+    const modal = document.querySelector(':modal');
+    if (modal instanceof HTMLElement) {
+        blocksBottom = true;
+        recordRect(modal.getBoundingClientRect());
+    }
 
     for (const popup of document.querySelectorAll('.popup, .dialogue_popup, .shadow_popup')) {
         if (popup instanceof HTMLElement && popup.checkVisibility() && isElementVisiblyBlocking(popup)) {
-            return true;
+            blocksBottom = true;
+            recordRect(popup.getBoundingClientRect());
         }
     }
 
-    const minWidth = window.innerWidth * 0.5;
-    const minHeight = window.innerHeight * 0.25;
-    const bottomEdge = window.innerHeight - 96;
+    const minWidth = W * 0.5;
+    const minHeight = H * 0.25;
+    const bottomEdge = H - 110;
 
     for (const child of document.body.children) {
         if (!(child instanceof HTMLElement)) continue;
@@ -298,7 +332,7 @@ function hasBlockingBottomOverlay() {
                     if (!isElementVisiblyBlocking(dialog)) continue;
                     const rect = dialog.getBoundingClientRect();
                     if (rect.width >= minWidth && rect.height >= minHeight && rect.bottom >= bottomEdge) {
-                        return true;
+                        recordRect(rect);
                     }
                 }
             }
@@ -306,14 +340,56 @@ function hasBlockingBottomOverlay() {
         }
 
         if (!isElementVisiblyBlocking(child)) continue;
+        recordRect(child.getBoundingClientRect());
+    }
 
-        const rect = child.getBoundingClientRect();
-        if (rect.width >= minWidth && rect.height >= minHeight && rect.bottom >= bottomEdge) {
-            return true;
+    // Hit-test viewport samples to catch nested or third-party full-screen overlays (e.g. 创意工坊).
+    if (!blocksBottom || !blocksTop) {
+        const samplePoints = [
+            [W * 0.5, 96],
+            [W * 0.5, H * 0.5],
+            [W * 0.5, H - 56],
+        ];
+        const checkedNodes = new WeakSet();
+        for (const [x, y] of samplePoints) {
+            let hits = [];
+            try {
+                hits = document.elementsFromPoint(x, y) || [];
+            } catch {
+                continue;
+            }
+            for (const hit of hits) {
+                let node = hit;
+                while (node instanceof HTMLElement && node !== document.body && node !== document.documentElement) {
+                    if (checkedNodes.has(node)) {
+                        node = node.parentElement;
+                        continue;
+                    }
+                    checkedNodes.add(node);
+                    if (CORE_CHROME_IDS.has(node.id)) {
+                        node = node.parentElement;
+                        continue;
+                    }
+                    const style = getComputedStyle(node);
+                    const isPositionedOverlay = style.position === 'fixed' || style.position === 'absolute';
+                    const isOutsideMessage = !node.closest('.mes') || style.position === 'fixed';
+                    if (isOutsideMessage && isElementVisiblyBlocking(node)) {
+                        const rect = node.getBoundingClientRect();
+                        const isFullscreenIframe = node.tagName === 'IFRAME'
+                            && !node.closest('#chat')
+                            && rect.width >= W * 0.72
+                            && rect.height >= H * 0.55;
+                        if (isPositionedOverlay || isFullscreenIframe) {
+                            recordRect(rect);
+                        }
+                    }
+                    node = node.parentElement;
+                }
+            }
         }
     }
 
-    return false;
+    return { blocksBottom, blocksTop };
 }
 
 function isGenerating() {
@@ -344,9 +420,12 @@ async function publishState(includeText) {
     }
 
     const qrItems = collectQrItems();
-    const visible = !isAnyDrawerOpen() && !isOtherInputFocused() && !hasBlockingBottomOverlay();
+    const drawerOpen = isAnyDrawerOpen();
+    const overlays = detectOverlays();
+    const visible = !drawerOpen && !isOtherInputFocused() && !overlays.blocksBottom;
+    const hideTopBar = !drawerOpen && overlays.blocksTop;
 
-    if (!visible) {
+    if (!visible || hideTopBar) {
         if (!hiddenRecoveryTimer) {
             hiddenRecoveryTimer = setTimeout(() => {
                 hiddenRecoveryTimer = 0;
@@ -365,6 +444,7 @@ async function publishState(includeText) {
             : '输入想发送的消息，或输入 /? 获取帮助',
         generating: isGenerating(),
         visible,
+        hideTopBar,
         wandItems: collectWandMenuItems(),
         qrItems,
     };

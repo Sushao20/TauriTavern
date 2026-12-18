@@ -104,6 +104,8 @@ pub struct NativeInputBarState {
     pub generating: bool,
     pub visible: bool,
     #[serde(default)]
+    pub hide_top_bar: bool,
+    #[serde(default)]
     pub wand_items: Vec<NativeWandMenuItem>,
     #[serde(default)]
     pub qr_items: Vec<NativeQrItem>,

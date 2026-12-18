@@ -37,6 +37,9 @@ struct WindowHostIvars {
     /// display corners by `corner_top` while the page has no top bar.
     content: Retained<UILayoutGuide>,
     corner_top: RefCell<Option<Retained<NSLayoutConstraint>>>,
+    webview_top_constraint: RefCell<Option<Retained<NSLayoutConstraint>>>,
+    webview_bottom_constraint: RefCell<Option<Retained<NSLayoutConstraint>>>,
+    overlay_hides_top_bar: Cell<bool>,
     drawer_bar: RefCell<Option<NativeDrawerBar>>,
     drawer_bar_items: RefCell<Vec<BarItem>>,
     input_bar: RefCell<Option<NativeInputBar>>,
@@ -68,6 +71,7 @@ define_class!(
             if let Some(input) = self.ivars().input_bar.borrow().as_ref() {
                 input.update_bottom_inset(self);
             }
+            self.update_edge_to_edge_insets();
         }
     }
 );
@@ -286,15 +290,58 @@ impl WindowHost {
         true
     }
 
+    fn update_edge_to_edge_insets(&self) {
+        let floating = SystemBar::hosting_drawers(self).is_some_and(|bar| bar.floating);
+        let safe = self.safeAreaInsets();
+        let kb_height = self.keyboardLayoutGuide().layoutFrame().size.height;
+        let kb_open = kb_height > safe.bottom + 4.0;
+        let top_target = if floating && !self.ivars().overlay_hides_top_bar.get() {
+            -safe.top
+        } else {
+            0.0
+        };
+        let bottom_target = if floating && !kb_open {
+            safe.bottom
+        } else {
+            0.0
+        };
+        if let Some(top_c) = self.ivars().webview_top_constraint.borrow().as_ref() {
+            if (top_c.constant() - top_target).abs() > 0.5 {
+                top_c.setConstant(top_target);
+            }
+        }
+        if let Some(bottom_c) = self.ivars().webview_bottom_constraint.borrow().as_ref() {
+            if (bottom_c.constant() - bottom_target).abs() > 0.5 {
+                bottom_c.setConstant(bottom_target);
+            }
+        }
+        if floating {
+            self.clear_strips();
+        }
+    }
+
+    fn set_overlay_hides_top_bar(&self, hide: bool) {
+        if self.ivars().overlay_hides_top_bar.replace(hide) == hide {
+            return;
+        }
+        if let Some(bar) = self.ivars().drawer_bar.borrow_mut().as_mut() {
+            bar.set_overlay_hidden(hide);
+        }
+        self.update_edge_to_edge_insets();
+    }
+
     fn place_drawer_bar(&self, system_bar: Option<SystemBar>) {
         let mut slot = self.ivars().drawer_bar.borrow_mut();
         let Some(system_bar) = system_bar else {
+            self.ivars().overlay_hides_top_bar.set(false);
             if let Some(bar) = slot.as_mut() {
                 bar.set_shown(false);
             }
             if let Some(input) = self.ivars().input_bar.borrow_mut().as_mut() {
                 input.set_host_enabled(false);
             }
+            drop(slot);
+            self.update_edge_to_edge_insets();
             return;
         };
         if let Some(stale) = slot.take_if(|bar| bar.system_bar() != system_bar) {
@@ -323,6 +370,8 @@ impl WindowHost {
         } else if let Some(input) = self.ivars().input_bar.borrow_mut().as_mut() {
             input.set_host_enabled(false);
         }
+        drop(slot);
+        self.update_edge_to_edge_insets();
     }
 
     fn set_drawer_bar_items(&self, items: Vec<DrawerBarItem>) -> Result<(), DomainError> {
@@ -442,6 +491,9 @@ pub unsafe fn install(webview: &UIView, window: WebviewWindow) {
         strips: RefCell::new(Vec::new()),
         content: UILayoutGuide::new(mtm),
         corner_top: RefCell::new(None),
+        webview_top_constraint: RefCell::new(None),
+        webview_bottom_constraint: RefCell::new(None),
+        overlay_hides_top_bar: Cell::new(false),
         drawer_bar: RefCell::new(None),
         drawer_bar_items: RefCell::new(Vec::new()),
         input_bar: RefCell::new(None),
@@ -488,10 +540,13 @@ pub unsafe fn install(webview: &UIView, window: WebviewWindow) {
     let keyboard_constraint = webview
         .bottomAnchor()
         .constraintEqualToAnchor(&keyboard.topAnchor());
+    let webview_top_constraint = webview
+        .topAnchor()
+        .constraintEqualToAnchor(&content.topAnchor());
+    *host.ivars().webview_top_constraint.borrow_mut() = Some(webview_top_constraint.clone());
+    *host.ivars().webview_bottom_constraint.borrow_mut() = Some(keyboard_constraint.clone());
     let content_constraints = vec![
-        webview
-            .topAnchor()
-            .constraintEqualToAnchor(&content.topAnchor()),
+        webview_top_constraint,
         webview
             .leadingAnchor()
             .constraintEqualToAnchor(&content.leadingAnchor()),
@@ -534,6 +589,7 @@ pub unsafe fn install(webview: &UIView, window: WebviewWindow) {
     parent.setBackgroundColor(Some(&UIColor::blackColor()));
     MAIN_HOST.with(|slot| *slot.borrow_mut() = Some(host.clone()));
     host.update_status_bar_style();
+    host.update_edge_to_edge_insets();
     host.setNeedsLayout();
     // Publishing must wait for `with_webview` to release its window-id lock.
     DispatchQueue::main().exec_async(|| {
@@ -592,6 +648,7 @@ pub(super) async fn set_input_bar_state(
     state: NativeInputBarState,
 ) -> Result<(), DomainError> {
     with_host(app, move |host| {
+        host.set_overlay_hides_top_bar(state.hide_top_bar);
         if let Some(input) = host.ivars().input_bar.borrow_mut().as_mut() {
             input.apply_state(state);
         }

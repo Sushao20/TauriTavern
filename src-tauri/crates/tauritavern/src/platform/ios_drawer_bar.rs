@@ -540,6 +540,7 @@ pub(super) struct NativeDrawerBar {
     optimistic_open_index: Option<usize>,
     buttons: Vec<DrawerButton>,
     shown: bool,
+    overlay_hidden: bool,
     window: WebviewWindow,
 }
 
@@ -642,6 +643,7 @@ impl NativeDrawerBar {
             optimistic_open_index: None,
             buttons: Vec::new(),
             shown: true,
+            overlay_hidden: false,
             window,
         };
         drawer_bar.update_visibility();
@@ -851,6 +853,7 @@ impl NativeDrawerBar {
             optimistic_open_index: None,
             buttons: Vec::new(),
             shown: true,
+            overlay_hidden: false,
             window,
         };
         drawer_bar.update_visibility();
@@ -863,6 +866,14 @@ impl NativeDrawerBar {
 
     pub fn set_shown(&mut self, shown: bool) {
         self.shown = shown;
+        self.update_visibility();
+    }
+
+    pub fn set_overlay_hidden(&mut self, hidden: bool) {
+        if self.overlay_hidden == hidden {
+            return;
+        }
+        self.overlay_hidden = hidden;
         self.update_visibility();
     }
 
@@ -1394,7 +1405,7 @@ impl NativeDrawerBar {
 
     fn update_visibility(&self) {
         let empty = self.buttons.is_empty() && self.more_button.is_none();
-        let hidden = !self.shown || empty;
+        let hidden = !self.shown || self.overlay_hidden || empty;
         self.root.setHidden(hidden);
         if hidden {
             if let Some(drag_lens) = self.drag_lens.as_ref() {
