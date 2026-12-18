@@ -15,6 +15,10 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'README*.md'
+      - 'LIQUID_GLASS_GUIDE.md'
+      - 'docs/**'
 
 env:
   CARGO_TERM_COLOR: always

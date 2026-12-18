@@ -1,3 +1,19 @@
+> **iOS 26+ 原生液态玻璃修改版（非官方 Fork）**
+>
+> 本仓库基于 [Darkatse/TauriTavern](https://github.com/Darkatse/TauriTavern)（基准提交 `9e19cdf`）修改，严格遵守原项目 [AGPL-3.0 协议](LICENSE)。**不分发成品 `.ipa` 安装包**，由用户通过自己的 GitHub 账号免费云端自编译，确保效果 100% 一致；遇到界面改造相关问题请勿打扰原项目作者。
+>
+> **懒人 4 步自编译（手机浏览器也能点完，需 iOS 26.0+）**：
+> 1. 点右上角 **Fork** → **Create fork**（复制到你的账号）
+> 2. 进入你仓库的 **Actions** → 点绿色按钮启用工作流
+> 3. 选 **`Build Unsigned iOS Liquid Glass IPA`** → 点 **Run workflow**（保持默认 `macos-15-intel`）
+> 4. 等约 8–12 分钟变绿勾 → 在最底 **Artifacts** 下载并解压 `TauriTavern-LiquidGlass-unsigned.ipa` → 自行侧载安装
+>
+> - 完整小白图文步骤、设置调参说明与常见问题：[LIQUID_GLASS_GUIDE.md](LIQUID_GLASS_GUIDE.md)
+> - 极度懒人专用（直接粘给 AI 代劳）：[复制即用的 AI Agent 提示词](LIQUID_GLASS_GUIDE.md#agent-prompt)
+> - 可选苹果风网页主题（避开 HTML 卡片冲突）：[`themes/iOS-LiquidGlass-AppleMusic.json`](themes/iOS-LiquidGlass-AppleMusic.json)
+
+---
+
 <div align="center">
 
 <img src="docs/images/tauritavern-readme-hero.webp" alt="TauriTavern" width="720">
