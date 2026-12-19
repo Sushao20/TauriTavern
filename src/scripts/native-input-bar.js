@@ -528,7 +528,8 @@ function handleNativeAction(detail) {
 const DEFAULT_LIQUID_GLASS_STYLE = {
     topBarMode: 'standard',
     sideMargin: 20,
-    restingBottom: 28,
+    bottomSideMargin: 36,
+    restingBottom: 36,
     bottomRadius: 26,
 };
 
@@ -642,10 +643,11 @@ function buildStyleEditorPanel(safeInvoke, initialStyle, enabled) {
         return { wrap, input, valEl };
     };
 
-    const sideSlider = makeSlider('tt_ios_lg_side_margin', '左右外边距', 'sideMargin', 10, 28, 1);
-    const bottomSlider = makeSlider('tt_ios_lg_resting_bottom', '底部静置距底边', 'restingBottom', 10, 44, 1);
+    const sideSlider = makeSlider('tt_ios_lg_side_margin', '顶栏 / 键盘左右边距', 'sideMargin', 10, 40, 1);
+    const bottomSideSlider = makeSlider('tt_ios_lg_bottom_side_margin', '底栏静置左右边距', 'bottomSideMargin', 10, 44, 1);
+    const bottomSlider = makeSlider('tt_ios_lg_resting_bottom', '底部静置距底边', 'restingBottom', 10, 48, 1);
     const radiusSlider = makeSlider('tt_ios_lg_bottom_radius', '底栏最大圆角', 'bottomRadius', 16, 30, 1);
-    body.append(sideSlider.wrap, bottomSlider.wrap, radiusSlider.wrap);
+    body.append(sideSlider.wrap, bottomSideSlider.wrap, bottomSlider.wrap, radiusSlider.wrap);
 
     modeSelect.addEventListener('change', () => {
         styleState.topBarMode = modeSelect.value;
@@ -668,15 +670,21 @@ function buildStyleEditorPanel(safeInvoke, initialStyle, enabled) {
     resetStyleBtn.type = 'button';
     resetStyleBtn.className = 'menu_button';
     resetStyleBtn.textContent = '恢复默认样式';
-    resetStyleBtn.addEventListener('click', () => {
-        Object.assign(styleState, DEFAULT_LIQUID_GLASS_STYLE);
+    const syncControls = () => {
         modeSelect.value = styleState.topBarMode;
         sideSlider.input.value = String(styleState.sideMargin);
-        sideSlider.valEl.textContent = `${styleState.sideMargin} pt`;
+        sideSlider.valEl.textContent = `${Number(styleState.sideMargin).toFixed(0)} pt`;
+        bottomSideSlider.input.value = String(styleState.bottomSideMargin);
+        bottomSideSlider.valEl.textContent = `${Number(styleState.bottomSideMargin).toFixed(0)} pt`;
         bottomSlider.input.value = String(styleState.restingBottom);
-        bottomSlider.valEl.textContent = `${styleState.restingBottom} pt`;
+        bottomSlider.valEl.textContent = `${Number(styleState.restingBottom).toFixed(0)} pt`;
         radiusSlider.input.value = String(styleState.bottomRadius);
-        radiusSlider.valEl.textContent = `${styleState.bottomRadius} pt`;
+        radiusSlider.valEl.textContent = `${Number(styleState.bottomRadius).toFixed(0)} pt`;
+    };
+
+    resetStyleBtn.addEventListener('click', () => {
+        Object.assign(styleState, DEFAULT_LIQUID_GLASS_STYLE);
+        syncControls();
         pushStyle(true);
     });
 
@@ -688,13 +696,7 @@ function buildStyleEditorPanel(safeInvoke, initialStyle, enabled) {
         apply(saved) {
             if (!saved || typeof saved !== 'object') return;
             Object.assign(styleState, saved);
-            modeSelect.value = styleState.topBarMode;
-            sideSlider.input.value = String(styleState.sideMargin);
-            sideSlider.valEl.textContent = `${Number(styleState.sideMargin).toFixed(0)} pt`;
-            bottomSlider.input.value = String(styleState.restingBottom);
-            bottomSlider.valEl.textContent = `${Number(styleState.restingBottom).toFixed(0)} pt`;
-            radiusSlider.input.value = String(styleState.bottomRadius);
-            radiusSlider.valEl.textContent = `${Number(styleState.bottomRadius).toFixed(0)} pt`;
+            syncControls();
         },
     };
 }

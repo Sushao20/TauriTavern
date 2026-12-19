@@ -27,11 +27,14 @@ use tt_domain::errors::DomainError;
 
 const WAND_PIN_PREF_KEY: &str = "tt.ios.input_bar.pin_wand";
 const SIDE_MARGIN_PREF_KEY: &str = "tt.ios.style.side_margin";
-const RESTING_BOTTOM_PREF_KEY: &str = "tt.ios.style.resting_bottom";
+const BOTTOM_SIDE_MARGIN_PREF_KEY: &str = "tt.ios.style.bottom_side_margin";
+const RESTING_BOTTOM_PREF_KEY: &str = "tt.ios.style.resting_bottom_v2";
 const BOTTOM_RADIUS_PREF_KEY: &str = "tt.ios.style.bottom_radius";
 pub(super) const DEFAULT_SIDE_MARGIN: f64 = 20.0;
-/// iPhone Air/17 series have a 62pt continuous display corner radius; 28pt clears the corner pinch.
-pub(super) const DEFAULT_RESTING_BOTTOM: f64 = 28.0;
+/// iPhone Air/17 series have a 62pt continuous display corner radius; with a 26pt capsule radius,
+/// 36pt resting bottom/side inset yields concentric corners (36 + 26 = 62pt), matching ChatGPT iOS.
+pub(super) const DEFAULT_BOTTOM_SIDE_MARGIN: f64 = 36.0;
+pub(super) const DEFAULT_RESTING_BOTTOM: f64 = 36.0;
 pub(super) const DEFAULT_BOTTOM_RADIUS: f64 = 26.0;
 const INPUT_KEYBOARD_GAP: f64 = 8.0;
 const ACTION_BTN_SIZE: f64 = 42.0;
@@ -68,25 +71,41 @@ fn save_f64_pref(key: &str, value: f64) {
 }
 
 pub(super) fn load_side_margin() -> f64 {
-    load_f64_pref(SIDE_MARGIN_PREF_KEY, DEFAULT_SIDE_MARGIN, 10.0, 28.0)
+    load_f64_pref(SIDE_MARGIN_PREF_KEY, DEFAULT_SIDE_MARGIN, 10.0, 40.0)
+}
+
+pub(super) fn load_bottom_side_margin() -> f64 {
+    load_f64_pref(
+        BOTTOM_SIDE_MARGIN_PREF_KEY,
+        DEFAULT_BOTTOM_SIDE_MARGIN,
+        10.0,
+        44.0,
+    )
 }
 
 pub(super) fn load_resting_bottom() -> f64 {
-    load_f64_pref(RESTING_BOTTOM_PREF_KEY, DEFAULT_RESTING_BOTTOM, 10.0, 44.0)
+    load_f64_pref(RESTING_BOTTOM_PREF_KEY, DEFAULT_RESTING_BOTTOM, 10.0, 48.0)
 }
 
 pub(super) fn load_bottom_radius() -> f64 {
     load_f64_pref(BOTTOM_RADIUS_PREF_KEY, DEFAULT_BOTTOM_RADIUS, 16.0, 30.0)
 }
 
-pub(super) fn save_style_metrics(side_margin: f64, resting_bottom: f64, bottom_radius: f64) -> (f64, f64, f64) {
-    let side = side_margin.clamp(10.0, 28.0);
-    let bottom = resting_bottom.clamp(10.0, 44.0);
+pub(super) fn save_style_metrics(
+    side_margin: f64,
+    bottom_side_margin: f64,
+    resting_bottom: f64,
+    bottom_radius: f64,
+) -> (f64, f64, f64, f64) {
+    let side = side_margin.clamp(10.0, 40.0);
+    let bottom_side = bottom_side_margin.clamp(10.0, 44.0);
+    let bottom = resting_bottom.clamp(10.0, 48.0);
     let radius = bottom_radius.clamp(16.0, 30.0);
     save_f64_pref(SIDE_MARGIN_PREF_KEY, side);
+    save_f64_pref(BOTTOM_SIDE_MARGIN_PREF_KEY, bottom_side);
     save_f64_pref(RESTING_BOTTOM_PREF_KEY, bottom);
     save_f64_pref(BOTTOM_RADIUS_PREF_KEY, radius);
-    (side, bottom, radius)
+    (side, bottom_side, bottom, radius)
 }
 
 fn load_wand_pinned() -> bool {
@@ -167,6 +186,8 @@ pub(super) struct NativeInputBar {
     capsule: Retained<UIVisualEffectView>,
     input_leading_constraint: Retained<NSLayoutConstraint>,
     input_trailing_constraint: Retained<NSLayoutConstraint>,
+    side_margin: f64,
+    bottom_side_margin: f64,
     resting_bottom: f64,
     qr_scroll_view: Retained<UIScrollView>,
     qr_stack: Retained<UIStackView>,
@@ -235,14 +256,15 @@ impl NativeInputBar {
         qr_scroll_view.setDelaysContentTouches(false);
         qr_scroll_view.setCanCancelContentTouches(true);
         let side_margin = load_side_margin();
+        let bottom_side_margin = load_bottom_side_margin();
         let resting_bottom = load_resting_bottom();
         let bottom_radius = load_bottom_radius();
 
         qr_scroll_view.setContentInset(UIEdgeInsets {
             top: 0.0,
-            left: side_margin,
+            left: bottom_side_margin,
             bottom: 0.0,
-            right: side_margin,
+            right: bottom_side_margin,
         });
         qr_scroll_view.setHidden(true);
         root_view.addSubview(&qr_scroll_view);
@@ -270,10 +292,10 @@ impl NativeInputBar {
 
         let input_leading_constraint = input_box
             .leadingAnchor()
-            .constraintEqualToAnchor_constant(&root_view.leadingAnchor(), side_margin);
+            .constraintEqualToAnchor_constant(&root_view.leadingAnchor(), bottom_side_margin);
         let input_trailing_constraint = input_box
             .trailingAnchor()
-            .constraintEqualToAnchor_constant(&root_view.trailingAnchor(), -side_margin);
+            .constraintEqualToAnchor_constant(&root_view.trailingAnchor(), -bottom_side_margin);
 
         NSLayoutConstraint::activateConstraints(
             &NSArray::from_retained_slice(&[
@@ -558,6 +580,8 @@ impl NativeInputBar {
             capsule,
             input_leading_constraint,
             input_trailing_constraint,
+            side_margin,
+            bottom_side_margin,
             resting_bottom,
             qr_scroll_view,
             qr_stack,
@@ -595,29 +619,39 @@ impl NativeInputBar {
         let safe_bottom = host.safeAreaInsets().bottom;
         let keyboard_height = host.keyboardLayoutGuide().layoutFrame().size.height;
         let keyboard_open = keyboard_height > safe_bottom + 4.0;
-        let target = if keyboard_open {
+        let target_bottom = if keyboard_open {
             -INPUT_KEYBOARD_GAP
         } else {
-            (safe_bottom - self.resting_bottom).max(-INPUT_KEYBOARD_GAP)
+            safe_bottom - self.resting_bottom
         };
-        if (self.bottom_constraint.constant() - target).abs() > 0.5 {
-            self.bottom_constraint.setConstant(target);
+        if (self.bottom_constraint.constant() - target_bottom).abs() > 0.5 {
+            self.bottom_constraint.setConstant(target_bottom);
+        }
+        let target_side = if keyboard_open {
+            self.side_margin.min(self.bottom_side_margin)
+        } else {
+            self.bottom_side_margin
+        };
+        if (self.input_leading_constraint.constant() - target_side).abs() > 0.5 {
+            self.input_leading_constraint.setConstant(target_side);
+            self.input_trailing_constraint.setConstant(-target_side);
+            self.qr_scroll_view.setContentInset(UIEdgeInsets {
+                top: 0.0,
+                left: target_side,
+                bottom: 0.0,
+                right: target_side,
+            });
         }
     }
 
     pub fn apply_style_config(&mut self, style: &LiquidGlassStyleConfig, host: &UIView) {
-        let side = style.side_margin.clamp(10.0, 28.0);
-        let bottom = style.resting_bottom.clamp(10.0, 44.0);
+        let side = style.side_margin.clamp(10.0, 40.0);
+        let bottom_side = style.bottom_side_margin.clamp(10.0, 44.0);
+        let bottom = style.resting_bottom.clamp(10.0, 48.0);
         let radius = style.bottom_radius.clamp(16.0, 30.0);
+        self.side_margin = side;
+        self.bottom_side_margin = bottom_side;
         self.resting_bottom = bottom;
-        self.input_leading_constraint.setConstant(side);
-        self.input_trailing_constraint.setConstant(-side);
-        self.qr_scroll_view.setContentInset(UIEdgeInsets {
-            top: 0.0,
-            left: side,
-            bottom: 0.0,
-            right: side,
-        });
         self.capsule.setCornerConfiguration(
             &UICornerConfiguration::capsuleConfigurationWithMaximumRadius(radius),
         );

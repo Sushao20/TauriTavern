@@ -1470,17 +1470,29 @@ impl NativeDrawerBar {
         if stack_bounds.size.width <= 0.0 || stack_bounds.size.height <= 0.0 {
             return None;
         }
-        let slot_w = stack_bounds.size.width / count as f64;
+        let btn_frame = self.buttons[idx].button.frame();
+        let (slot_x, slot_w, slot_y, slot_h) =
+            if btn_frame.size.width > 0.0 && btn_frame.size.height > 0.0 {
+                (
+                    btn_frame.origin.x,
+                    btn_frame.size.width,
+                    btn_frame.origin.y,
+                    btn_frame.size.height,
+                )
+            } else {
+                let w = stack_bounds.size.width / count as f64;
+                (idx as f64 * w, w, 0.0, stack_bounds.size.height)
+            };
         // 5+ icons use a centered true circle; 4 or fewer keep the wider pill silhouette.
         if count >= 5 {
-            let d = slot_w.min(stack_bounds.size.height);
-            let x = idx as f64 * slot_w + (slot_w - d) * 0.5;
-            let y = (stack_bounds.size.height - d) * 0.5;
+            let d = slot_w.min(slot_h);
+            let x = slot_x + (slot_w - d) * 0.5;
+            let y = slot_y + (slot_h - d) * 0.5;
             Some(CGRect::new(CGPoint::new(x, y), CGSize::new(d, d)))
         } else {
             Some(CGRect::new(
-                CGPoint::new(idx as f64 * slot_w, 0.0),
-                CGSize::new(slot_w, stack_bounds.size.height),
+                CGPoint::new(slot_x, slot_y),
+                CGSize::new(slot_w, slot_h),
             ))
         }
     }
@@ -1872,7 +1884,7 @@ impl NativeDrawerBar {
             config.setBaseForegroundColor(Some(&UIColor::labelColor()));
         }
         more_button.setConfiguration(Some(&config));
-        more_button.setSelected(any_open);
+        more_button.setSelected(false);
 
         if self.more_mark != next_mark {
             self.more_mark = next_mark;
@@ -2377,7 +2389,7 @@ impl DrawerButton {
             None,
             mtm,
         )));
-        self.button.setSelected(bar_item.item.open);
+        self.button.setSelected(!self.floating && bar_item.item.open);
         self.button.setAccessibilityLabel(Some(&title), mtm);
         self.button.setLargeContentTitle(Some(&title));
         self.button.setLargeContentImage(Some(&bar_item.image));
@@ -2457,7 +2469,9 @@ fn configuration_for_state(
 ) -> Retained<UIButtonConfiguration> {
     let configuration = UIButtonConfiguration::plainButtonConfiguration(mtm);
     let is_active = active_override.unwrap_or(open);
-    if !floating && open && active_override.is_none() {
+    if floating {
+        configuration.setBackground(&UIBackgroundConfiguration::clearConfiguration(mtm));
+    } else if open && active_override.is_none() {
         apply_selected_glass_pill(&configuration, mtm);
     }
     configuration.setImage(Some(image));

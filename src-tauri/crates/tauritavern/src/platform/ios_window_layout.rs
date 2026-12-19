@@ -770,6 +770,7 @@ fn current_style_config() -> LiquidGlassStyleConfig {
     LiquidGlassStyleConfig {
         top_bar_mode: super::ios_drawer_bar::get_top_bar_mode().as_str().to_owned(),
         side_margin: super::ios_input_bar::load_side_margin(),
+        bottom_side_margin: super::ios_input_bar::load_bottom_side_margin(),
         resting_bottom: super::ios_input_bar::load_resting_bottom(),
         bottom_radius: super::ios_input_bar::load_bottom_radius(),
     }
@@ -793,15 +794,17 @@ pub(super) async fn set_liquid_glass_style(
             return Ok(None);
         }
         let mode = TopBarMode::from_str(&style.top_bar_mode);
-        let (side_margin, resting_bottom, bottom_radius) =
+        let (side_margin, bottom_side_margin, resting_bottom, bottom_radius) =
             super::ios_input_bar::save_style_metrics(
                 style.side_margin,
+                style.bottom_side_margin,
                 style.resting_bottom,
                 style.bottom_radius,
             );
         let normalized = LiquidGlassStyleConfig {
             top_bar_mode: mode.as_str().to_owned(),
             side_margin,
+            bottom_side_margin,
             resting_bottom,
             bottom_radius,
         };
